@@ -49,11 +49,12 @@
   .panel-title { font-size:12px; color:var(--dim); padding:2px 6px 6px; border-bottom:1px solid var(--line); margin-bottom:4px; }
   #onlineList { list-style:none; margin:0; padding:0; }
   .user-item { display:flex; align-items:center; gap:8px; padding:5px 8px; font-size:13px; border-radius:4px; }
-  .user-item:hover { background:var(--line); }
   .user-item .flag { font-size:16px; line-height:1; }
   .user-item .nick { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .user-item .self-tag { background:var(--acc); color:#fff; font-size:10px; padding:1px 5px; border-radius:3px; }
   .user-item .country-name { color:var(--dim); font-size:11px; }
+  .user-item.muted .nick { opacity:.45; text-decoration:line-through; }
+  .user-item .mute-tag { background:var(--err); color:#fff; font-size:10px; padding:1px 4px; border-radius:3px; }
 
   .nickbar {
     display:flex; gap:8px; align-items:center; flex-wrap:wrap;
@@ -120,6 +121,7 @@
     padding:10px 20px; font-size:14px; cursor:pointer; font-weight:500;
     flex-shrink:0;
   }
+  .composer #sendBtn:disabled { opacity:.4; cursor:not-allowed; }
 
   .modal {
     position:fixed; inset:0; background:rgba(0,0,0,.55);
@@ -160,6 +162,7 @@
     padding:6px 12px; font-size:12px; cursor:pointer;
   }
   #cacheInfoDisplay { font-size:12px; color:var(--dim); }
+  #defenseInfo { font-size:11px; color:var(--dim); line-height:1.6; }
 
   @media (max-width: 600px) {
     header h1 { font-size:13px; }
@@ -265,6 +268,11 @@
         <label data-i18n="clearCache">清除本机缓存</label>
         <button id="clearCacheBtn" class="btn-danger" data-i18n="clear">清除</button>
       </div>
+      <hr style="border-color:var(--line);width:100%">
+      <div class="setting-row" style="flex-direction:column;align-items:stretch;gap:4px;">
+        <label data-i18n="defenseTitle">防攻击状态</label>
+        <div id="defenseInfo"></div>
+      </div>
     </div>
   </div>
 </div>
@@ -274,8 +282,32 @@
 (function() {
   "use strict";
 
+  // ==================== 配置 ====================
   const BROKER = "wss://broker.emqx.io:8084/mqtt";
   const TOPIC  = "musiccommunity/chat/lobby/v1";
+
+  // ---- 防御参数（可调） ----
+  const DEFENSE = {
+    // 发送端令牌桶
+    sendRatePerSec: 2,
+    sendBurst: 5,
+    // 接收端：按发送者
+    recvPerSenderPerSec: 1,
+    recvPerSenderBurst: 3,
+    muteThreshold: 5,       // 连续超额多少次静音
+    muteDurationMs: 60000,  // 静音 60 秒
+    // 接收端：全局
+    recvGlobalPerSec: 20,
+    recvGlobalBurst: 40,
+    // WebRTC 连接
+    maxPeers: 8,
+    connectRatePer10s: 3,
+    // Payload
+    maxRawBytes: 8192,
+    maxTextChars: 2000,
+    // 历史回放
+    maxReplayPerResponse: 30,
+  };
 
   const THEMES = {
     dark:   { bg:"#0d1117", panel:"#161b22", line:"#2b3441", fg:"#e6edf3", dim:"#8b98a5", acc:"#3b82f6", ok:"#3fb950", err:"#f85149", warn:"#d29922", me:"#1f3a5f" },
@@ -304,8 +336,13 @@
       historyRestored:"已从本机恢复 {count} 条历史消息",
       historyRequested:"正在向在线用户请求最近历史…",
       historyFromOthers:"从其他用户回放 {count} 条历史",
-      historyEmpty:"未找到其他用户的历史回放（可能当时没人在线）",
-      historyTag:"历史"
+      historyEmpty:"未找到其他用户的历史回放",
+      historyTag:"历史",
+      defenseTitle:"防攻击状态", sendLimited:"发送太快，请稍候 {sec} 秒",
+      muted:"已静音", unmuted:"已解除静音", rateLimited:"{nick} 刷屏过快，已静音 60 秒",
+      payloadTooBig:"消息过长，已拒绝", rawTooBig:"收到超大消息，已丢弃",
+      peerLimit:"同时连接数已达上限，新连接被拒绝", connectRateLimited:"连接发起过快，已限流",
+      defenseStats:"发送限流：{s} 次｜接收丢弃：{d} 次｜静音用户：{m} 人｜当前连接：{p}/{max}"
     },
     "en": {
       title:"Music Community · P2P Chat", connecting:"Connecting to signaling server…",
@@ -314,7 +351,7 @@
       retry:"Retry", retryHint:"Retrying connection…",
       online:"Online", onlineUsers:"Online users", you:"You", nick:"Nickname",
       nickPlaceholder:"Set nickname", msgPlaceholder:"Say something…", send:"Send",
-      notConnected:"Not connected: signaling not ready and no P2P channel available. Please wait or click Retry.",
+      notConnected:"Not connected: signaling not ready and no P2P channel available.",
       initMsg:"Chat room initializing. Input is ready; you can send once connected.",
       p2pReady:"P2P connection established with {nick}", settings:"Settings", theme:"Theme",
       language:"Language", autoTranslate:"Auto-translate messages",
@@ -325,8 +362,13 @@
       historyRestored:"Restored {count} local messages",
       historyRequested:"Requesting recent history from online users…",
       historyFromOthers:"Received {count} messages from other users",
-      historyEmpty:"No history replay available (no one was online)",
-      historyTag:"History"
+      historyEmpty:"No history replay available",
+      historyTag:"History",
+      defenseTitle:"Defense status", sendLimited:"Sending too fast, wait {sec}s",
+      muted:"Muted", unmuted:"Unmuted", rateLimited:"{nick} spamming, muted for 60s",
+      payloadTooBig:"Message too long, rejected", rawTooBig:"Oversized message dropped",
+      peerLimit:"Peer limit reached, new connection rejected", connectRateLimited:"Connection rate limited",
+      defenseStats:"Send limited: {s}｜Recv dropped: {d}｜Muted: {m}｜Peers: {p}/{max}"
     },
     "ja": {
       title:"音楽コミュニティ · P2P チャット", connecting:"シグナリングサーバーに接続中…",
@@ -335,7 +377,7 @@
       initFail:"シグナリング初期化失敗", retry:"再接続", retryHint:"再接続中…",
       online:"オンライン", onlineUsers:"オンラインユーザー", you:"自分", nick:"ニックネーム",
       nickPlaceholder:"ニックネームを設定", msgPlaceholder:"メッセージを入力…", send:"送信",
-      notConnected:"未接続：シグナリングが準備できておらず、P2Pチャネルもありません。しばらく待つか「再接続」をクリックしてください。",
+      notConnected:"未接続：シグナリングが準備できておらず、P2Pチャネルもありません。",
       initMsg:"チャットルームを初期化中。入力は可能で、接続完了後に送信できます。",
       p2pReady:"{nick} とP2P接続を確立しました", settings:"設定", theme:"テーマ",
       language:"言語", autoTranslate:"メッセージを自動翻訳",
@@ -346,8 +388,12 @@
       historyRestored:"ローカルから {count} 件の履歴を復元しました",
       historyRequested:"オンラインユーザーに最近の履歴をリクエスト中…",
       historyFromOthers:"他のユーザーから {count} 件の履歴を受信しました",
-      historyEmpty:"履歴の再生はありません（誰もオンラインではなかった可能性）",
-      historyTag:"履歴"
+      historyEmpty:"履歴の再生はありません", historyTag:"履歴",
+      defenseTitle:"防御状態", sendLimited:"送信が速すぎます。{sec} 秒お待ちください",
+      muted:"ミュート済み", unmuted:"ミュート解除", rateLimited:"{nick} がスパム送信のため 60 秒ミュート",
+      payloadTooBig:"メッセージが長すぎます", rawTooBig:"巨大メッセージを破棄しました",
+      peerLimit:"同時接続数の上限に達しました", connectRateLimited:"接続開始が速すぎます",
+      defenseStats:"送信制限：{s} 回｜受信破棄：{d} 回｜ミュート：{m} 人｜接続：{p}/{max}"
     },
     "ko": {
       title:"음악 커뮤니티 · P2P 채팅", connecting:"시그널링 서버 연결 중…",
@@ -356,7 +402,7 @@
       retry:"재시도", retryHint:"재연결 중…",
       online:"온라인", onlineUsers:"온라인 사용자", you:"나", nick:"닉네임",
       nickPlaceholder:"닉네임 설정", msgPlaceholder:"메시지 입력…", send:"보내기",
-      notConnected:"연결되지 않음: 시그널링이 준비되지 않았고 P2P 채널도 없습니다. 잠시 기다리거나 재시도를 클릭하세요.",
+      notConnected:"연결되지 않음: 시그널링이 준비되지 않았고 P2P 채널도 없습니다.",
       initMsg:"채팅방 초기화 중. 입력은 가능하며 연결 후 전송할 수 있습니다.",
       p2pReady:"{nick} 님과 P2P 연결됨", settings:"설정", theme:"테마",
       language:"언어", autoTranslate:"메시지 자동 번역",
@@ -367,8 +413,12 @@
       historyRestored:"로컬에서 {count}개 기록 복원됨",
       historyRequested:"온라인 사용자에게 최근 기록 요청 중…",
       historyFromOthers:"다른 사용자로부터 {count}개 기록 수신",
-      historyEmpty:"기록 재생 없음 (온라인 사용자가 없었을 수 있음)",
-      historyTag:"기록"
+      historyEmpty:"기록 재생 없음", historyTag:"기록",
+      defenseTitle:"방어 상태", sendLimited:"전송이 너무 빠릅니다. {sec}초 기다리세요",
+      muted:"음소거됨", unmuted:"음소거 해제", rateLimited:"{nick} 스팸으로 60초 음소거",
+      payloadTooBig:"메시지가 너무 깁니다", rawTooBig:"초대형 메시지 폐기",
+      peerLimit:"동시 연결 한도 도달", connectRateLimited:"연결 시작이 너무 빠릅니다",
+      defenseStats:"전송 제한：{s}회｜수신 폐기：{d}회｜음소거：{m}명｜연결：{p}/{max}"
     },
     "es": {
       title:"Comunidad Musical · Chat P2P", connecting:"Conectando al servidor de señalización…",
@@ -377,34 +427,165 @@
       initFail:"Fallo al iniciar señalización", retry:"Reintentar", retryHint:"Reconectando…",
       online:"En línea", onlineUsers:"Usuarios en línea", you:"Yo", nick:"Apodo",
       nickPlaceholder:"Establecer apodo", msgPlaceholder:"Escribe algo…", send:"Enviar",
-      notConnected:"Sin conexión: señalización no lista y sin canal P2P. Espera o pulsa Reintentar.",
+      notConnected:"Sin conexión: señalización no lista y sin canal P2P.",
       initMsg:"Inicializando sala. Puedes escribir; enviarás cuando conecte.",
       p2pReady:"Conexión P2P establecida con {nick}", settings:"Ajustes", theme:"Tema",
       language:"Idioma", autoTranslate:"Traducir mensajes automáticamente",
       customAccent:"Color de acento", customBg:"Color de fondo",
       visitor:"Invitado", translating:"Traduciendo…", translateFailed:"Error de traducción",
-      cacheDuration:"Duración de caché", cacheCount:"Nº de mensajes en caché", cacheInfo:"Caché actual",
+      cacheDuration:"Duración de caché", cacheCount:"Nº de mensajes", cacheInfo:"Caché actual",
       clearCache:"Borrar caché local", clear:"Borrar",
       historyRestored:"Se restauraron {count} mensajes locales",
-      historyRequested:"Solicitando historial reciente a usuarios en línea…",
+      historyRequested:"Solicitando historial reciente…",
       historyFromOthers:"Recibidos {count} mensajes de otros usuarios",
-      historyEmpty:"Sin historial disponible (nadie estaba en línea)",
-      historyTag:"Historial"
+      historyEmpty:"Sin historial disponible", historyTag:"Historial",
+      defenseTitle:"Estado de defensa", sendLimited:"Envío demasiado rápido, espera {sec}s",
+      muted:"Silenciado", unmuted:"Silenciado levantado", rateLimited:"{nick} spam, silenciado 60s",
+      payloadTooBig:"Mensaje demasiado largo", rawTooBig:"Mensaje gigante descartado",
+      peerLimit:"Límite de conexiones alcanzado", connectRateLimited:"Inicio de conexión limitado",
+      defenseStats:"Envíos limitados: {s}｜Recibidos descartados: {d}｜Silenciados: {m}｜Pares: {p}/{max}"
     },
   };
 
+  // ==================== 工具函数 ====================
   const safeGet = k => { try { return localStorage.getItem(k); } catch(e) { return null; } };
   const safeSet = (k,v) => { try { localStorage.setItem(k,v); return true; } catch(e) { return false; } };
   const $ = id => document.getElementById(id);
   const escapeHtml = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 
-  // ===== 缓存配置 =====
+  // ==================== 防御：令牌桶 ====================
+  function makeBucket(ratePerSec, burst) {
+    return { tokens: burst, last: Date.now(), rate: ratePerSec, burst: burst };
+  }
+  function takeToken(bucket) {
+    const now = Date.now();
+    const elapsed = (now - bucket.last) / 1000;
+    bucket.last = now;
+    bucket.tokens = Math.min(bucket.burst, bucket.tokens + elapsed * bucket.rate);
+    if (bucket.tokens >= 1) { bucket.tokens -= 1; return true; }
+    return false;
+  }
+
+  // 发送端桶
+  const sendBucket = makeBucket(DEFENSE.sendRatePerSec, DEFENSE.sendBurst);
+  // 接收端：全局桶
+  const recvGlobalBucket = makeBucket(DEFENSE.recvGlobalPerSec, DEFENSE.recvGlobalBurst);
+  // 接收端：按发送者
+  const senderBuckets = new Map();   // id -> bucket
+  const senderStrikes = new Map();   // id -> 连续超额次数
+  const mutedUntil = new Map();      // id -> 解静音时间戳
+  // 防御统计
+  const defenseStats = { sendLimited: 0, recvDropped: 0, peerRejected: 0 };
+  // WebRTC 连接速率
+  let connectTimestamps = [];
+
+  function getSenderBucket(id) {
+    if (!senderBuckets.has(id)) {
+      senderBuckets.set(id, makeBucket(DEFENSE.recvPerSenderPerSec, DEFENSE.recvPerSenderBurst));
+    }
+    return senderBuckets.get(id);
+  }
+
+  function isMuted(id) {
+    const until = mutedUntil.get(id);
+    if (!until) return false;
+    if (Date.now() < until) return true;
+    mutedUntil.delete(id);
+    senderStrikes.delete(id);
+    return false;
+  }
+
+  function passRecvDefense(id) {
+    // 静音检查
+    if (isMuted(id)) return false;
+
+    // 按发送者限流
+    const b = getSenderBucket(id);
+    if (!takeToken(b)) {
+      const strikes = (senderStrikes.get(id) || 0) + 1;
+      senderStrikes.set(id, strikes);
+      if (strikes >= DEFENSE.muteThreshold) {
+        mutedUntil.set(id, Date.now() + DEFENSE.muteDurationMs);
+        const nick = (onlineUsers.get(id) || {}).nick || "访客";
+        addMessage(t("rateLimited", { nick: nick }), "system");
+        renderOnlineList();
+      }
+      defenseStats.recvDropped++;
+      return false;
+    }
+
+    // 全局限流
+    if (!takeToken(recvGlobalBucket)) {
+      defenseStats.recvDropped++;
+      return false;
+    }
+
+    // 通过，清零 strike
+    senderStrikes.delete(id);
+    return true;
+  }
+
+  function canConnectNow() {
+    if (peers.size >= DEFENSE.maxPeers) {
+      defenseStats.peerRejected++;
+      return false;
+    }
+    const now = Date.now();
+    connectTimestamps = connectTimestamps.filter(t => now - t < 10000);
+    if (connectTimestamps.length >= DEFENSE.connectRatePer10s) {
+      defenseStats.peerRejected++;
+      return false;
+    }
+    connectTimestamps.push(now);
+    return true;
+  }
+
+  // ==================== 缓存 ====================
   const CACHE_KEY = "mc_msg_cache";
-  const REPLAY_COUNT = 30;               // 回放给新用户最多多少条
   let cacheDurationMs = (parseInt(safeGet("mc_cache_duration") || "24", 10)) * 3600 * 1000;
   let cacheMaxCount   = parseInt(safeGet("mc_cache_count") || "200", 10);
   const CACHE_MAX_BYTES = 500 * 1024;
 
+  function loadCache() {
+    try { const raw = safeGet(CACHE_KEY); if (!raw) return []; const arr = JSON.parse(raw); return Array.isArray(arr) ? arr : []; }
+    catch(e) { return []; }
+  }
+  function saveCache(messages) {
+    const now = Date.now();
+    let filtered = (messages || []).filter(m => m && m.msgId && (now - m.ts) < cacheDurationMs);
+    filtered.sort((a, b) => a.ts - b.ts);
+    if (filtered.length > cacheMaxCount) filtered = filtered.slice(-cacheMaxCount);
+    let json = JSON.stringify(filtered);
+    while (json.length > CACHE_MAX_BYTES && filtered.length > 1) {
+      filtered = filtered.slice(1);
+      json = JSON.stringify(filtered);
+    }
+    let ok = safeSet(CACHE_KEY, json);
+    if (!ok) {
+      filtered = filtered.slice(-Math.max(1, Math.floor(filtered.length/2)));
+      json = JSON.stringify(filtered);
+      safeSet(CACHE_KEY, json);
+    }
+    updateCacheInfo(filtered.length, json.length);
+    return filtered;
+  }
+  function addToCache(msg) {
+    const cache = loadCache();
+    if (cache.some(m => m.msgId === msg.msgId)) return;
+    cache.push(msg);
+    saveCache(cache);
+  }
+  function updateCacheInfo(count, bytes) {
+    if (!cacheInfoDisplay) return;
+    cacheInfoDisplay.textContent = count + " 条 / " + (bytes / 1024).toFixed(1) + " KB";
+  }
+  function refreshCacheInfo() {
+    const cache = loadCache();
+    const bytes = JSON.stringify(cache).length;
+    updateCacheInfo(cache.length, bytes);
+  }
+
+  // ==================== 身份与状态 ====================
   function detectUILang() {
     try {
       const langs = navigator.languages || [navigator.language || "en"];
@@ -415,7 +596,6 @@
     } catch(e) {}
     return "en";
   }
-
   function detectCountry() {
     try {
       const langs = (navigator.languages && navigator.languages.length) ? navigator.languages : [navigator.language || "en-US"];
@@ -426,25 +606,20 @@
     } catch(e) {}
     return "";
   }
-
   function flagEmoji(code) {
     if (!code || code.length !== 2) return "🌐";
     return code.toUpperCase().replace(/./g, c => String.fromCodePoint(0x1F1E6 + c.charCodeAt(0) - 65));
   }
-
   const countryNameCache = new Map();
   function countryName(code, lang) {
     if (!code) return "";
     const key = code + "|" + lang;
     if (countryNameCache.has(key)) return countryNameCache.get(key);
     let name = code;
-    try {
-      if (Intl.DisplayNames) name = new Intl.DisplayNames([lang], { type:"region" }).of(code) || code;
-    } catch(e) {}
+    try { if (Intl.DisplayNames) name = new Intl.DisplayNames([lang], { type:"region" }).of(code) || code; } catch(e) {}
     countryNameCache.set(key, name);
     return name;
   }
-
   function detectLang(text) {
     if (/[\u4e00-\u9fff]/.test(text)) return "zh-CN";
     if (/[\u3040-\u30ff]/.test(text)) return "ja";
@@ -452,22 +627,14 @@
     if (/[\u0400-\u04ff]/.test(text)) return "ru";
     return "en";
   }
-
   function formatTime(ts) {
-    const d = new Date(ts);
-    const now = new Date();
-    const isToday = d.toDateString() === now.toDateString();
-    if (isToday) return d.toLocaleTimeString([], {hour12: false});
-    return d.toLocaleDateString([], {month:"short", day:"numeric"}) + " " +
-           d.toLocaleTimeString([], {hour12:false});
+    const d = new Date(ts); const now = new Date();
+    if (d.toDateString() === now.toDateString()) return d.toLocaleTimeString([], {hour12:false});
+    return d.toLocaleDateString([], {month:"short", day:"numeric"}) + " " + d.toLocaleTimeString([], {hour12:false});
   }
 
-  // ===== 身份 =====
   let myId = safeGet("mc_myid");
-  if (!myId) {
-    myId = "u" + Math.random().toString(36).slice(2, 8);
-    safeSet("mc_myid", myId);
-  }
+  if (!myId) { myId = "u" + Math.random().toString(36).slice(2, 8); safeSet("mc_myid", myId); }
   const myCountry = detectCountry();
   let currentLang = safeGet("mc_lang") || detectUILang();
   let currentTheme = safeGet("mc_theme") || "dark";
@@ -507,6 +674,7 @@
   const cacheCountSelect = $("cacheCountSelect");
   const cacheInfoDisplay = $("cacheInfoDisplay");
   const clearCacheBtn = $("clearCacheBtn");
+  const defenseInfo = $("defenseInfo");
 
   function t(key, vars) {
     const dict = I18N[currentLang] || I18N["en"];
@@ -515,75 +683,22 @@
     return s;
   }
 
-  // ===== 缓存读写 =====
-  function loadCache() {
-    try {
-      const raw = safeGet(CACHE_KEY);
-      if (!raw) return [];
-      const arr = JSON.parse(raw);
-      return Array.isArray(arr) ? arr : [];
-    } catch(e) { return []; }
-  }
-
-  function saveCache(messages) {
-    const now = Date.now();
-    let filtered = (messages || []).filter(m => m && m.msgId && (now - m.ts) < cacheDurationMs);
-    filtered.sort((a, b) => a.ts - b.ts);
-    if (filtered.length > cacheMaxCount) filtered = filtered.slice(-cacheMaxCount);
-
-    let json = JSON.stringify(filtered);
-    while (json.length > CACHE_MAX_BYTES && filtered.length > 1) {
-      filtered = filtered.slice(1);
-      json = JSON.stringify(filtered);
-    }
-    let ok = safeSet(CACHE_KEY, json);
-    if (!ok) {
-      filtered = filtered.slice(-Math.max(1, Math.floor(filtered.length/2)));
-      json = JSON.stringify(filtered);
-      safeSet(CACHE_KEY, json);
-    }
-    updateCacheInfo(filtered.length, json.length);
-    return filtered;
-  }
-
-  function addToCache(msg) {
-    const cache = loadCache();
-    if (cache.some(m => m.msgId === msg.msgId)) return;
-    cache.push(msg);
-    saveCache(cache);
-  }
-
-  function updateCacheInfo(count, bytes) {
-    if (!cacheInfoDisplay) return;
-    const kb = (bytes / 1024).toFixed(1);
-    cacheInfoDisplay.textContent = count + " 条 / " + kb + " KB";
-  }
-
-  function refreshCacheInfo() {
-    const cache = loadCache();
-    const bytes = new Blob ? new Blob([JSON.stringify(cache)]).size : JSON.stringify(cache).length;
-    updateCacheInfo(cache.length, bytes);
-  }
-
-  // ===== 界面 =====
+  // ==================== 界面 ====================
   function applyTheme() {
     const theme = THEMES[currentTheme] || THEMES.dark;
     const root = document.documentElement.style;
-    const bg = customBg || theme.bg;
-    const acc = customAccent || theme.acc;
-    root.setProperty("--bg", bg);
+    root.setProperty("--bg", customBg || theme.bg);
     root.setProperty("--panel", theme.panel);
     root.setProperty("--line", theme.line);
     root.setProperty("--fg", theme.fg);
     root.setProperty("--dim", theme.dim);
-    root.setProperty("--acc", acc);
+    root.setProperty("--acc", customAccent || theme.acc);
     root.setProperty("--ok", theme.ok);
     root.setProperty("--err", theme.err);
     root.setProperty("--warn", theme.warn);
     root.setProperty("--me-bubble", theme.me);
     root.setProperty("--them-bubble", theme.panel);
   }
-
   function renderThemeGrid() {
     if (!themeGrid) return;
     themeGrid.innerHTML = "";
@@ -592,57 +707,32 @@
       btn.type = "button";
       btn.className = "theme-swatch" + (key === currentTheme ? " active" : "");
       btn.innerHTML = '<span class="dot" style="background:' + theme.acc + '"></span><span>' + key + '</span>';
-      btn.addEventListener("click", () => {
-        currentTheme = key;
-        safeSet("mc_theme", currentTheme);
-        applyTheme();
-        renderThemeGrid();
-      });
+      btn.addEventListener("click", () => { currentTheme = key; safeSet("mc_theme", currentTheme); applyTheme(); renderThemeGrid(); });
       themeGrid.appendChild(btn);
     }
   }
-
   function updateMyCountryDisplay() {
-    myCountryDisplay.textContent = myCountry
-      ? (flagEmoji(myCountry) + " " + countryName(myCountry, currentLang)) : "";
+    myCountryDisplay.textContent = myCountry ? (flagEmoji(myCountry) + " " + countryName(myCountry, currentLang)) : "";
   }
-
   function applyI18n() {
     document.title = t("title");
     document.querySelectorAll("[data-i18n]").forEach(el => { el.textContent = t(el.dataset.i18n); });
     document.querySelectorAll("[data-i18n-ph]").forEach(el => { el.placeholder = t(el.dataset.i18nPh); });
-    updateMyCountryDisplay();
-    renderOnlineList();
-    renderThemeGrid();
-    refreshCacheInfo();
+    updateMyCountryDisplay(); renderOnlineList(); renderThemeGrid(); refreshCacheInfo(); updateDefenseInfo();
   }
-
-  function setStatus(text, cls) {
-    statusEl.textContent = text;
-    statusEl.className = cls || "";
-  }
+  function setStatus(text, cls) { statusEl.textContent = text; statusEl.className = cls || ""; }
 
   function addMessage(text, side, label, ts, noTranslate, isHistory) {
     const div = document.createElement("div");
     div.className = "msg " + side;
-    if (side === "system" || side === "error") {
-      div.textContent = text;
-    } else {
+    if (side === "system" || side === "error") { div.textContent = text; }
+    else {
       const meta = document.createElement("div");
       meta.className = "meta";
-      const timeStr = formatTime(ts || Date.now());
-      meta.textContent = (label || (side === "me" ? (myNick || t("visitor")) : t("visitor"))) +
-        " · " + timeStr;
-      if (isHistory) {
-        const tag = document.createElement("span");
-        tag.className = "hist-tag";
-        tag.textContent = "[" + t("historyTag") + "]";
-        meta.appendChild(tag);
-      }
-      const body = document.createElement("div");
-      body.textContent = text;
-      div.appendChild(meta);
-      div.appendChild(body);
+      meta.textContent = (label || (side === "me" ? (myNick || t("visitor")) : t("visitor"))) + " · " + formatTime(ts || Date.now());
+      if (isHistory) { const tag = document.createElement("span"); tag.className = "hist-tag"; tag.textContent = "[" + t("historyTag") + "]"; meta.appendChild(tag); }
+      const body = document.createElement("div"); body.textContent = text;
+      div.appendChild(meta); div.appendChild(body);
       if (side === "them" && autoTranslateOn && !noTranslate) tryAutoTranslate(div, text);
     }
     messagesEl.appendChild(div);
@@ -650,27 +740,17 @@
   }
 
   function tryAutoTranslate(msgEl, text) {
-    const src = detectLang(text);
-    const dst = currentLang;
+    const src = detectLang(text), dst = currentLang;
     if (src === dst) return;
-    const box = document.createElement("div");
-    box.className = "translation";
-    box.textContent = "🌐 " + t("translating");
-    msgEl.appendChild(box);
+    const box = document.createElement("div"); box.className = "translation"; box.textContent = "🌐 " + t("translating"); msgEl.appendChild(box);
     const q = text.length > 480 ? text.slice(0, 480) : text;
-    fetch("https://api.mymemory.translated.net/get?q=" + encodeURIComponent(q) +
-          "&langpair=" + encodeURIComponent(src + "|" + dst))
-      .then(r => r.json())
-      .then(j => {
-        if (j.responseStatus !== 200) throw new Error(j.responseDetails || "fail");
+    fetch("https://api.mymemory.translated.net/get?q=" + encodeURIComponent(q) + "&langpair=" + encodeURIComponent(src + "|" + dst))
+      .then(r => r.json()).then(j => {
+        if (j.responseStatus !== 200) throw new Error();
         const tr = j.responseData.translatedText;
-        if (/MYMEMORY WARNING/i.test(tr)) throw new Error("quota");
+        if (/MYMEMORY WARNING/i.test(tr)) throw new Error();
         box.textContent = "🌐 " + tr;
-      })
-      .catch(() => {
-        box.textContent = "🌐 " + t("translateFailed");
-        setTimeout(() => box.remove(), 3000);
-      });
+      }).catch(() => { box.textContent = "🌐 " + t("translateFailed"); setTimeout(() => box.remove(), 3000); });
     messagesEl.scrollTop = messagesEl.scrollHeight;
   }
 
@@ -678,42 +758,43 @@
     onlineUsers.set(id, { nick: nick || t("visitor"), country: country || "", lastSeen: Date.now() });
     renderOnlineList();
   }
-
   function pruneOnlineUsers() {
-    const now = Date.now();
-    let changed = false;
-    for (const [id, u] of onlineUsers) {
-      if (id !== myId && now - u.lastSeen > 45000) { onlineUsers.delete(id); changed = true; }
-    }
+    const now = Date.now(); let changed = false;
+    for (const [id, u] of onlineUsers) { if (id !== myId && now - u.lastSeen > 45000) { onlineUsers.delete(id); changed = true; } }
     if (changed) renderOnlineList();
   }
-
   function renderOnlineList() {
-    const users = [...onlineUsers.entries()]
-      .map(([id, u]) => ({ id, ...u }))
+    const users = [...onlineUsers.entries()].map(([id, u]) => ({ id, ...u }))
       .sort((a, b) => a.id === myId ? -1 : b.id === myId ? 1 : (a.nick || "").localeCompare(b.nick || ""));
     onlineList.innerHTML = "";
     for (const u of users) {
       const li = document.createElement("li");
-      li.className = "user-item";
+      li.className = "user-item" + (isMuted(u.id) ? " muted" : "");
       const cname = countryName(u.country, currentLang);
-      li.innerHTML =
-        '<span class="flag">' + flagEmoji(u.country) + '</span>' +
+      li.innerHTML = '<span class="flag">' + flagEmoji(u.country) + '</span>' +
         '<span class="nick">' + escapeHtml(u.nick) + '</span>' +
         (u.id === myId ? '<span class="self-tag">' + escapeHtml(t("you")) + '</span>' : '') +
+        (isMuted(u.id) ? '<span class="mute-tag">' + escapeHtml(t("muted")) + '</span>' : '') +
         (cname ? '<span class="country-name">' + escapeHtml(cname) + '</span>' : '');
       onlineList.appendChild(li);
     }
     onlineBtn.textContent = t("online") + "：" + users.length;
   }
+  function updateDefenseInfo() {
+    if (!defenseInfo) return;
+    let mutedCount = 0;
+    for (const [id] of mutedUntil) if (isMuted(id)) mutedCount++;
+    defenseInfo.textContent = t("defenseStats", {
+      s: defenseStats.sendLimited, d: defenseStats.recvDropped,
+      m: mutedCount, p: peers.size, max: DEFENSE.maxPeers
+    });
+  }
 
-  // ===== 从缓存恢复 + 历史回放 =====
+  // ==================== 历史恢复与回放 ====================
   function renderAllFromCache() {
-    const cache = loadCache();
-    const now = Date.now();
+    const cache = loadCache(), now = Date.now();
     const valid = cache.filter(m => now - m.ts < cacheDurationMs);
-    messagesEl.innerHTML = "";
-    seenMessages.clear();
+    messagesEl.innerHTML = ""; seenMessages.clear();
     for (const m of valid) {
       if (seenMessages.has(m.msgId)) continue;
       seenMessages.add(m.msgId);
@@ -724,102 +805,105 @@
     if (valid.length > 0) saveCache(valid);
     refreshCacheInfo();
   }
-
   function requestHistory() {
-    publish({
-      type: "history-request",
-      id: myId,
-      since: Date.now() - cacheDurationMs,
-      ts: Date.now()
-    });
+    publish({ type: "history-request", id: myId, since: Date.now() - cacheDurationMs, ts: Date.now() });
   }
 
-  // ===== MQTT 信令 =====
+  // ==================== MQTT ====================
   function connectMqtt() {
     if (mqttClient) { try { mqttClient.end(true); } catch(e) {} mqttClient = null; }
     if (helloInterval) { clearInterval(helloInterval); helloInterval = null; }
     mqttReady = false;
-    setStatus(t("connecting"), "warn");
-    retryBtn.hidden = true;
+    setStatus(t("connecting"), "warn"); retryBtn.hidden = true;
     try {
       mqttClient = mqtt.connect(BROKER, {
         clientId: "mc_" + myId + "_" + Date.now(),
         clean: true, reconnectPeriod: 5000, connectTimeout: 8000, keepalive: 30,
       });
-    } catch (err) {
-      setStatus(t("initFail"), "err");
-      retryBtn.hidden = false;
-      return;
-    }
+    } catch (err) { setStatus(t("initFail"), "err"); retryBtn.hidden = false; return; }
     mqttClient.on("connect", () => {
-      mqttReady = true;
-      setStatus(t("connected"), "ok");
-      retryBtn.hidden = true;
+      mqttReady = true; setStatus(t("connected"), "ok"); retryBtn.hidden = true;
       mqttClient.subscribe(TOPIC, (err) => {
         if (!err) {
           broadcastHello();
           if (helloInterval) clearInterval(helloInterval);
           helloInterval = setInterval(broadcastHello, 15000);
-          // 广播历史请求
-          setTimeout(() => {
-            requestHistory();
-            addMessage(t("historyRequested"), "system");
-          }, 1200);
+          setTimeout(() => { requestHistory(); addMessage(t("historyRequested"), "system"); }, 1200);
         }
       });
     });
-    mqttClient.on("message", (topic, payload) => {
-      try { handleSignal(JSON.parse(payload.toString())); } catch(e) {}
+    mqttClient.on("message", (topic, rawPayload) => {
+      // ✅ 防御：原始 payload 大小检查
+      if (rawPayload.length > DEFENSE.maxRawBytes) { defenseStats.recvDropped++; return; }
+      let msg;
+      try { msg = JSON.parse(rawPayload.toString()); } catch(e) { return; }
+      if (!msg || typeof msg !== "object") return;
+      handleSignal(msg);
     });
-    mqttClient.on("error", (err) => {
-      setStatus(t("error") + ": " + (err.message || err), "err");
-      retryBtn.hidden = false;
-    });
+    mqttClient.on("error", (err) => { setStatus(t("error") + ": " + (err.message || err), "err"); retryBtn.hidden = false; });
     mqttClient.on("close", () => { mqttReady = false; setStatus(t("disconnected"), "warn"); });
     mqttClient.on("offline", () => { mqttReady = false; setStatus(t("offline"), "warn"); });
   }
-
   function publish(msg) {
-    if (mqttClient && mqttReady && mqttClient.connected) {
-      mqttClient.publish(TOPIC, JSON.stringify(msg));
-    }
+    if (mqttClient && mqttReady && mqttClient.connected) mqttClient.publish(TOPIC, JSON.stringify(msg));
   }
-
   function broadcastHello() {
     publish({ type:"hello", id: myId, nick: myNick || t("visitor"), country: myCountry, ts: Date.now() });
   }
 
+  // ==================== 信令处理（带防御） ====================
   function handleSignal(msg) {
     if (!msg || msg.id === myId) return;
+
     switch (msg.type) {
       case "hello":
+        // ✅ 防御：hello 不直接渲染消息，但也要限流，防止泛洪更新在线列表
+        if (!passRecvDefense(msg.id)) return;
         updateOnlineUser(msg.id, msg.nick, msg.country);
         publish({ type:"presence", id: myId, nick: myNick || t("visitor"), country: myCountry, to: msg.id });
         if (myId < msg.id && !peers.has(msg.id)) initiateConnection(msg.id, msg.nick);
         break;
+
       case "presence":
+        if (!passRecvDefense(msg.id)) return;
         updateOnlineUser(msg.id, msg.nick, msg.country);
         if (msg.to === myId && myId < msg.id && !peers.has(msg.id)) initiateConnection(msg.id, msg.nick);
         break;
-      case "sdp": if (msg.to === myId) handleSdp(msg); break;
-      case "ice": if (msg.to === myId) handleIce(msg); break;
-      case "chat":
-        if (msg.id !== myId && !seenMessages.has(msg.msgId)) {
-          seenMessages.add(msg.msgId);
-          const label = flagEmoji(msg.country) + " " + (msg.nick || t("visitor"));
-          addMessage(msg.text, "them", label, msg.ts);
-          addToCache({
-            msgId: msg.msgId, id: msg.id, nick: msg.nick,
-            country: msg.country, text: msg.text, ts: msg.ts
-          });
+
+      case "sdp":
+        if (msg.to !== myId) return;
+        // ✅ 防御：只接受已知在线用户的 offer，且连接速率受限
+        if (msg.sdp && msg.sdp.type === "offer") {
+          if (!onlineUsers.has(msg.from)) { defenseStats.peerRejected++; return; }
+          if (!canConnectNow()) { defenseStats.peerRejected++; return; }
         }
+        handleSdp(msg);
         break;
+
+      case "ice":
+        if (msg.to === myId) handleIce(msg);
+        break;
+
+      case "chat":
+        // ✅ 核心防御：按发送者 + 全局限流
+        if (!passRecvDefense(msg.id)) return;
+        if (seenMessages.has(msg.msgId)) return;
+        // ✅ 文本长度检查
+        if (typeof msg.text !== "string" || msg.text.length > DEFENSE.maxTextChars) return;
+        seenMessages.add(msg.msgId);
+        const label = flagEmoji(msg.country) + " " + (msg.nick || t("visitor"));
+        addMessage(msg.text, "them", label, msg.ts);
+        addToCache({ msgId: msg.msgId, id: msg.id, nick: msg.nick, country: msg.country, text: msg.text, ts: msg.ts });
+        break;
+
       case "history-request":
-        // 别人在请求历史，回复我缓存里符合条件、且不是我发的消息
         replyHistory(msg);
         break;
+
       case "history-response":
         if (msg.to !== myId) return;
+        // ✅ 防御：只接受已知在线用户的回放，且条数受限
+        if (!onlineUsers.has(msg.id)) return;
         mergeHistory(msg);
         break;
     }
@@ -828,63 +912,43 @@
   function replyHistory(req) {
     const cache = loadCache();
     const since = req.since || 0;
-    // 只回放"不是我自己"的消息（避免把请求方自己发的又发回去）
-    const replay = cache
-      .filter(m => m.ts > since && m.id !== myId && m.id !== req.id)
-      .sort((a, b) => a.ts - b.ts)
-      .slice(-REPLAY_COUNT);
-    if (replay.length > 0) {
-      publish({
-        type: "history-response",
-        id: myId,
-        to: req.id,
-        messages: replay
-      });
-    }
+    const replay = cache.filter(m => m.ts > since && m.id !== myId && m.id !== req.id)
+      .sort((a, b) => a.ts - b.ts).slice(-DEFENSE.maxReplayPerResponse);
+    if (replay.length > 0) publish({ type:"history-response", id: myId, to: req.id, messages: replay });
   }
 
   function mergeHistory(msg) {
-    const incoming = (msg.messages || []).filter(m => m && m.msgId && m.text);
+    const incoming = (msg.messages || []).filter(m => m && m.msgId && m.text)
+      .slice(-DEFENSE.maxReplayPerResponse); // ✅ 防御：最多接受 30 条
     if (incoming.length === 0) return;
-    const cache = loadCache();
-    const existing = new Set(cache.map(m => m.msgId));
+    const cache = loadCache(), existing = new Set(cache.map(m => m.msgId));
     let added = 0;
     for (const m of incoming) {
-      if (!existing.has(m.msgId)) {
-        cache.push(m);
-        existing.add(m.msgId);
-        added++;
-      }
+      if (!existing.has(m.msgId)) { cache.push(m); existing.add(m.msgId); added++; }
     }
-    if (added > 0) {
-      saveCache(cache);
-      renderAllFromCache();
-      addMessage(t("historyFromOthers", { count: added }), "system");
-    }
+    if (added > 0) { saveCache(cache); renderAllFromCache(); addMessage(t("historyFromOthers", { count: added }), "system"); }
   }
 
-  // ===== WebRTC =====
+  // ==================== WebRTC（带防御） ====================
   const RTC_CONFIG = { iceServers: [
-    { urls:"stun:stun.l.google.com:19302" },
-    { urls:"stun:stun1.l.google.com:19302" },
+    { urls:"stun:stun.l.google.com:19302" }, { urls:"stun:stun1.l.google.com:19302" },
   ]};
 
   function initiateConnection(peerId, peerNick) {
     if (peers.has(peerId)) return;
     if (!(myId < peerId)) return;
+    // ✅ 防御：并发连接上限 + 发起速率
+    if (!canConnectNow()) return;
     const pc = new RTCPeerConnection(RTC_CONFIG);
     const peer = { pc, dc:null, nick: peerNick || t("visitor"), connected:false, isOfferer:true };
     peers.set(peerId, peer);
     pc.onicecandidate = e => { if (e.candidate) publish({ type:"ice", from:myId, to:peerId, candidate:e.candidate.toJSON() }); };
-    pc.onconnectionstatechange = () => {
-      if (pc.connectionState === "failed" || pc.connectionState === "disconnected") cleanupPeer(peerId);
-    };
+    pc.onconnectionstatechange = () => { if (pc.connectionState === "failed" || pc.connectionState === "disconnected") cleanupPeer(peerId); };
     const dc = pc.createDataChannel("chat");
     setupDataChannel(peerId, peer, dc);
-    pc.createOffer()
-      .then(o => pc.setLocalDescription(o))
+    pc.createOffer().then(o => pc.setLocalDescription(o))
       .then(() => publish({ type:"sdp", from:myId, to:peerId, sdp:pc.localDescription.toJSON() }))
-      .catch(err => { console.error("offer", err); cleanupPeer(peerId); });
+      .catch(() => cleanupPeer(peerId));
   }
 
   function handleSdp(msg) {
@@ -892,19 +956,18 @@
     let peer = peers.get(peerId);
     if (msg.sdp.type === "offer") {
       if (peer) return;
+      // ✅ 防御：并发上限
+      if (peers.size >= DEFENSE.maxPeers) { defenseStats.peerRejected++; return; }
       const pc = new RTCPeerConnection(RTC_CONFIG);
       peer = { pc, dc:null, nick: t("visitor"), connected:false, isOfferer:false };
       peers.set(peerId, peer);
       pc.onicecandidate = e => { if (e.candidate) publish({ type:"ice", from:myId, to:peerId, candidate:e.candidate.toJSON() }); };
-      pc.onconnectionstatechange = () => {
-        if (pc.connectionState === "failed" || pc.connectionState === "disconnected") cleanupPeer(peerId);
-      };
+      pc.onconnectionstatechange = () => { if (pc.connectionState === "failed" || pc.connectionState === "disconnected") cleanupPeer(peerId); };
       pc.ondatachannel = e => setupDataChannel(peerId, peer, e.channel);
       pc.setRemoteDescription(new RTCSessionDescription(msg.sdp))
-        .then(() => pc.createAnswer())
-        .then(a => pc.setLocalDescription(a))
+        .then(() => pc.createAnswer()).then(a => pc.setLocalDescription(a))
         .then(() => publish({ type:"sdp", from:myId, to:peerId, sdp:pc.localDescription.toJSON() }))
-        .catch(err => { console.error("answer", err); cleanupPeer(peerId); });
+        .catch(() => cleanupPeer(peerId));
     } else if (msg.sdp.type === "answer") {
       if (!peer) return;
       peer.pc.setRemoteDescription(new RTCSessionDescription(msg.sdp)).catch(() => cleanupPeer(peerId));
@@ -920,32 +983,25 @@
   function setupDataChannel(peerId, peer, dc) {
     dc.onopen = dc.onmessage = dc.onclose = null;
     peer.dc = dc;
-    dc.onopen = () => {
-      peer.connected = true;
-      addMessage(t("p2pReady", { nick: peer.nick }), "system");
-    };
+    dc.onopen = () => { peer.connected = true; addMessage(t("p2pReady", { nick: peer.nick }), "system"); updateDefenseInfo(); };
     dc.onmessage = e => {
-      try {
-        const msg = JSON.parse(e.data);
-        if (msg.type === "chat" && !seenMessages.has(msg.msgId)) {
-          seenMessages.add(msg.msgId);
-          const label = flagEmoji(msg.country) + " " + (msg.nick || t("visitor"));
-          addMessage(msg.text, "them", label, msg.ts);
-          addToCache({
-            msgId: msg.msgId, id: msg.id, nick: msg.nick,
-            country: msg.country, text: msg.text, ts: msg.ts
-          });
-          relayToOthers(msg, peerId);
-        }
-      } catch(err) {}
+      let msg;
+      try { msg = JSON.parse(e.data); } catch(err) { return; }
+      if (!msg || msg.type !== "chat" || !msg.msgId) return;
+      // ✅ 防御：P2P 收到的 chat 也要走同一套接收限流
+      if (!passRecvDefense(msg.id)) return;
+      if (typeof msg.text !== "string" || msg.text.length > DEFENSE.maxTextChars) return;
+      if (seenMessages.has(msg.msgId)) return;
+      seenMessages.add(msg.msgId);
+      const label = flagEmoji(msg.country) + " " + (msg.nick || t("visitor"));
+      addMessage(msg.text, "them", label, msg.ts);
+      addToCache({ msgId: msg.msgId, id: msg.id, nick: msg.nick, country: msg.country, text: msg.text, ts: msg.ts });
+      relayToOthers(msg, peerId);
     };
-    dc.onclose = () => { peer.connected = false; };
+    dc.onclose = () => { peer.connected = false; updateDefenseInfo(); };
   }
 
-  function cleanupPeer(peerId) {
-    const p = peers.get(peerId);
-    if (p) { try { p.pc.close(); } catch(e) {} peers.delete(peerId); }
-  }
+  function cleanupPeer(peerId) { const p = peers.get(peerId); if (p) { try { p.pc.close(); } catch(e) {} peers.delete(peerId); updateDefenseInfo(); } }
 
   function relayToOthers(msg, excludeId) {
     const data = JSON.stringify(msg);
@@ -956,9 +1012,20 @@
     }
   }
 
+  // ==================== 发送（带防御） ====================
   function sendMessage() {
     const text = msgInput.value.trim();
     if (!text) return;
+    // ✅ 防御：文本长度
+    if (text.length > DEFENSE.maxTextChars) { addMessage(t("payloadTooBig"), "error"); return; }
+    // ✅ 防御：发送令牌桶
+    if (!takeToken(sendBucket)) {
+      defenseStats.sendLimited++;
+      updateDefenseInfo();
+      const sec = Math.ceil(1 / DEFENSE.sendRatePerSec);
+      addMessage(t("sendLimited", { sec: sec }), "error");
+      return;
+    }
     const openPeers = [...peers.values()].filter(p => p.connected && p.dc && p.dc.readyState === "open");
     const canP2P = openPeers.length > 0;
     const canMqtt = mqttClient && mqttReady && mqttClient.connected;
@@ -969,13 +1036,13 @@
     seenMessages.add(msgId);
     addMessage(text, "me", flagEmoji(myCountry) + " " + (myNick || t("visitor")), ts);
     addToCache({ msgId, id: myId, nick: myNick || t("visitor"), country: myCountry, text, ts });
-    msgInput.value = "";
-    emojiPanel.classList.remove("open");
+    msgInput.value = ""; emojiPanel.classList.remove("open");
     if (canP2P) { for (const p of openPeers) { try { p.dc.send(JSON.stringify(msg)); } catch(e) {} } }
     else publish(msg);
+    updateDefenseInfo();
   }
 
-  // ===== Emoji =====
+  // ==================== Emoji ====================
   const EMOJIS = [
     "😀","😂","🤣","😊","😍","🥰","😘","😎","🤔","😅","😭","😡","😴","🤗",
     "👍","👎","👏","🙏","💪","🤝","👋","✌️","🤟",
@@ -986,40 +1053,30 @@
     "🍕","🍔","🍟","🍺","☕","🍎","🍰","🍜",
     "🐶","🐱","🐼","🦊","🐻","🐨","🦁","🐯"
   ];
-
   function buildEmojiPanel() {
     for (const e of EMOJIS) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.textContent = e;
-      btn.addEventListener("click", () => insertEmoji(e));
-      emojiPanel.appendChild(btn);
+      const btn = document.createElement("button"); btn.type = "button"; btn.textContent = e;
+      btn.addEventListener("click", () => insertEmoji(e)); emojiPanel.appendChild(btn);
     }
   }
-
   function insertEmoji(emoji) {
     const start = msgInput.selectionStart ?? msgInput.value.length;
     const end = msgInput.selectionEnd ?? msgInput.value.length;
     const val = msgInput.value;
     msgInput.value = val.slice(0, start) + emoji + val.slice(end);
     const pos = start + emoji.length;
-    msgInput.selectionStart = msgInput.selectionEnd = pos;
-    msgInput.focus();
+    msgInput.selectionStart = msgInput.selectionEnd = pos; msgInput.focus();
   }
 
-  // ===== 事件绑定 =====
-  msgInput.addEventListener("keydown", e => {
-    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendMessage(); }
-  });
+  // ==================== 事件绑定 ====================
+  msgInput.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendMessage(); } });
   sendBtn.addEventListener("click", sendMessage);
 
   nickInput.value = myNick;
   nickInput.addEventListener("change", () => {
-    myNick = nickInput.value.trim().slice(0, 20);
-    safeSet("mc_nick", myNick);
+    myNick = nickInput.value.trim().slice(0, 20); safeSet("mc_nick", myNick);
     if (onlineUsers.has(myId)) onlineUsers.get(myId).nick = myNick || t("visitor");
-    renderOnlineList();
-    broadcastHello();
+    renderOnlineList(); broadcastHello();
   });
 
   retryBtn.addEventListener("click", () => { addMessage(t("retryHint"), "system"); connectMqtt(); });
@@ -1038,93 +1095,50 @@
     autoTranslateToggle.checked = autoTranslateOn;
     cacheDurationSelect.value = String(cacheDurationMs / 3600000);
     cacheCountSelect.value = String(cacheMaxCount);
-    refreshCacheInfo();
+    refreshCacheInfo(); updateDefenseInfo();
   });
   closeSettings.addEventListener("click", () => { settingsModal.hidden = true; });
   settingsModal.addEventListener("click", e => { if (e.target === settingsModal) settingsModal.hidden = true; });
 
-  langSelect.addEventListener("change", () => {
-    currentLang = langSelect.value;
-    safeSet("mc_lang", currentLang);
-    applyI18n();
-  });
-
-  accentPicker.addEventListener("input", () => {
-    customAccent = accentPicker.value;
-    safeSet("mc_accent", customAccent);
-    applyTheme();
-  });
-
-  bgPicker.addEventListener("input", () => {
-    customBg = bgPicker.value;
-    safeSet("mc_bg", customBg);
-    applyTheme();
-  });
-
-  autoTranslateToggle.addEventListener("change", () => {
-    autoTranslateOn = autoTranslateToggle.checked;
-    safeSet("mc_autotranslate", autoTranslateOn ? "1" : "0");
-  });
+  langSelect.addEventListener("change", () => { currentLang = langSelect.value; safeSet("mc_lang", currentLang); applyI18n(); });
+  accentPicker.addEventListener("input", () => { customAccent = accentPicker.value; safeSet("mc_accent", customAccent); applyTheme(); });
+  bgPicker.addEventListener("input", () => { customBg = bgPicker.value; safeSet("mc_bg", customBg); applyTheme(); });
+  autoTranslateToggle.addEventListener("change", () => { autoTranslateOn = autoTranslateToggle.checked; safeSet("mc_autotranslate", autoTranslateOn ? "1" : "0"); });
 
   cacheDurationSelect.addEventListener("change", () => {
     const hours = parseInt(cacheDurationSelect.value, 10) || 24;
-    cacheDurationMs = hours * 3600 * 1000;
-    safeSet("mc_cache_duration", String(hours));
-    saveCache(loadCache()); // 触发一次清理
-    addMessage("缓存时长已设为 " + hours + " 小时", "system");
+    cacheDurationMs = hours * 3600 * 1000; safeSet("mc_cache_duration", String(hours));
+    saveCache(loadCache()); addMessage("缓存时长已设为 " + hours + " 小时", "system");
   });
-
   cacheCountSelect.addEventListener("change", () => {
     cacheMaxCount = parseInt(cacheCountSelect.value, 10) || 200;
     safeSet("mc_cache_count", String(cacheMaxCount));
-    saveCache(loadCache());
-    addMessage("缓存条数已设为 " + cacheMaxCount + " 条", "system");
+    saveCache(loadCache()); addMessage("缓存条数已设为 " + cacheMaxCount + " 条", "system");
   });
-
   clearCacheBtn.addEventListener("click", () => {
     try { localStorage.removeItem(CACHE_KEY); } catch(e) {}
-    messagesEl.innerHTML = "";
-    seenMessages.clear();
-    refreshCacheInfo();
-    addMessage("已清除本机缓存", "system");
+    messagesEl.innerHTML = ""; seenMessages.clear(); refreshCacheInfo(); addMessage("已清除本机缓存", "system");
   });
 
-  // ===== 启动 =====
-  applyTheme();
-  applyI18n();
-  buildEmojiPanel();
+  // ==================== 启动 ====================
+  applyTheme(); applyI18n(); buildEmojiPanel();
 
-  // 恢复本机缓存
   (function restoreLocal() {
-    const cache = loadCache();
-    const now = Date.now();
+    const cache = loadCache(), now = Date.now();
     const valid = cache.filter(m => now - m.ts < cacheDurationMs);
-    if (valid.length > 0) {
-      renderAllFromCache();
-      addMessage(t("historyRestored", { count: valid.length }), "system");
-    }
+    if (valid.length > 0) { renderAllFromCache(); addMessage(t("historyRestored", { count: valid.length }), "system"); }
   })();
 
   onlineUsers.set(myId, { nick: myNick || t("visitor"), country: myCountry, lastSeen: Date.now() });
-  renderOnlineList();
-  setStatus(t("connecting"), "warn");
-  addMessage(t("initMsg"), "system");
+  renderOnlineList(); setStatus(t("connecting"), "warn"); addMessage(t("initMsg"), "system");
   connectMqtt();
 
   setInterval(pruneOnlineUsers, 15000);
-  // 定期清理过期缓存
   setInterval(() => {
-    const cache = loadCache();
-    const now = Date.now();
+    const cache = loadCache(), now = Date.now();
     const valid = cache.filter(m => now - m.ts < cacheDurationMs);
-    if (valid.length !== cache.length) {
-      saveCache(valid);
-      if (messagesEl.children.length > 0 && valid.length === 0) {
-        // 全部过期，清空界面
-        messagesEl.innerHTML = "";
-        seenMessages.clear();
-      }
-    }
+    if (valid.length !== cache.length) { saveCache(valid); if (messagesEl.children.length > 0 && valid.length === 0) { messagesEl.innerHTML = ""; seenMessages.clear(); } }
+    updateDefenseInfo();
   }, 60000);
 
 })();
