@@ -1,0 +1,471 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>音乐社区 · P2P 聊天室</title>
+<style>
+  :root {
+    --bg:#0d1117; --panel:#161b22; --line:#2b3441;
+    --fg:#e6edf3; --dim:#8b98a5; --acc:#3b82f6; --ok:#3fb950; --err:#f85149; --warn:#d29922;
+  }
+  * { box-sizing:border-box; }
+  body {
+    margin:0; background:var(--bg); color:var(--fg);
+    font-family:system-ui,-apple-system,sans-serif;
+    display:flex; flex-direction:column; height:100vh;
+  }
+  header {
+    display:flex; align-items:center; gap:12px; flex-wrap:wrap;
+    padding:10px 16px; background:var(--panel); border-bottom:1px solid var(--line);
+  }
+  header h1 { font-size:15px; margin:0; font-weight:600; }
+  #status { font-size:12px; color:var(--dim); }
+  #status.ok { color:var(--ok); }
+  #status.err { color:var(--err); }
+  #status.warn { color:var(--warn); }
+  #online { font-size:12px; color:var(--dim); margin-left:auto; }
+
+  .nickbar {
+    display:flex; gap:8px; align-items:center; flex-wrap:wrap;
+    padding:8px 16px; background:var(--bg); border-bottom:1px solid var(--line);
+  }
+  .nickbar label { font-size:13px; color:var(--dim); }
+  .nickbar input {
+    background:var(--panel); color:var(--fg); border:1px solid var(--line);
+    border-radius:6px; padding:5px 10px; font-size:13px; width:160px;
+  }
+  .nickbar button {
+    background:var(--panel); color:var(--fg); border:1px solid var(--line);
+    border-radius:6px; padding:5px 12px; font-size:12px; cursor:pointer;
+  }
+  .nickbar button:hover { border-color:var(--acc); }
+
+  #messages {
+    flex:1; overflow-y:auto; padding:16px;
+    display:flex; flex-direction:column; gap:6px;
+  }
+  .msg { max-width:78%; padding:8px 12px; border-radius:12px; font-size:14px; line-height:1.45; word-break:break-word; }
+  .msg.me { align-self:flex-end; background:#1f3a5f; border-bottom-right-radius:4px; }
+  .msg.them { align-self:flex-start; background:var(--panel); border:1px solid var(--line); border-bottom-left-radius:4px; }
+  .msg .meta { font-size:11px; color:var(--dim); margin-bottom:2px; }
+  .msg.system { align-self:center; background:transparent; color:var(--dim); font-size:12px; padding:2px 8px; }
+  .msg.error { align-self:center; background:rgba(248,81,73,.12); color:var(--err); font-size:12px; padding:4px 10px; border-radius:8px; }
+
+  .composer {
+    display:flex; gap:8px; padding:12px 16px;
+    background:var(--panel); border-top:1px solid var(--line);
+  }
+  .composer input {
+    flex:1; background:var(--bg); color:var(--fg); border:1px solid var(--line);
+    border-radius:6px; padding:10px 12px; font-size:14px; outline:none;
+  }
+  .composer input:focus { border-color:var(--acc); }
+  .composer button {
+    background:var(--acc); color:#fff; border:0; border-radius:6px;
+    padding:10px 20px; font-size:14px; cursor:pointer; font-weight:500;
+  }
+  .composer button:hover { filter:brightness(1.1); }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>🎵 音乐社区 · P2P 聊天室</h1>
+  <span id="status">正在接入…</span>
+  <span id="online">在线：1</span>
+</header>
+
+<div class="nickbar">
+  <label>昵称：</label>
+  <input id="nickInput" maxlength="20" placeholder="设置昵称" />
+  <button id="retryBtn" hidden>重试连接</button>
+</div>
+
+<div id="messages"></div>
+
+<div class="composer">
+  <input id="msgInput" placeholder="说点什么…（输入框始终可用，发送时会检查连接）" />
+  <button id="sendBtn">发送</button>
+</div>
+
+<script src="https://unpkg.com/mqtt@4.3.7/dist/mqtt.min.js"></script>
+<script>
+(function() {
+  "use strict";
+
+  // ===== 配置 =====
+  const BROKER = "wss://broker.emqx.io:8084/mqtt";
+  const TOPIC  = "musiccommunity/chat/lobby/v1";
+
+  // ===== 本地状态 =====
+  const myId = "u" + Math.random().toString(36).slice(2, 8);
+  let myNick = safeGet("mc_nick") || ("访客" + myId.slice(-4));
+
+  let mqttClient = null;
+  let helloInterval = null;
+  let mqttReady = false;
+  const peers = new Map();          // peerId -> { pc, dc, nick, connected, isOfferer }
+  const seenMessages = new Set();
+
+  const $ = (id) => document.getElementById(id);
+  const statusEl = $("status");
+  const onlineEl = $("online");
+  const messagesEl = $("messages");
+  const msgInput = $("msgInput");
+  const sendBtn = $("sendBtn");
+  const nickInput = $("nickInput");
+  const retryBtn = $("retryBtn");
+
+  // ===== 安全 localStorage =====
+  function safeGet(k) { try { return localStorage.getItem(k); } catch(e) { return null; } }
+  function safeSet(k, v) { try { localStorage.setItem(k, v); } catch(e) {} }
+
+  // ===== UI 辅助 =====
+  function setStatus(text, cls) {
+    statusEl.textContent = text;
+    statusEl.className = cls || "";
+  }
+
+  function updateOnline() {
+    let n = 0;
+    for (const p of peers.values()) if (p.connected) n++;
+    onlineEl.textContent = "在线：" + (n + 1);
+  }
+
+  function addMessage(text, side, label) {
+    const div = document.createElement("div");
+    div.className = "msg " + side;
+    if (side === "system" || side === "error") {
+      div.textContent = text;
+    } else {
+      const meta = document.createElement("div");
+      meta.className = "meta";
+      meta.textContent = (label || (side === "me" ? myNick : "对方")) +
+        " · " + new Date().toLocaleTimeString([], {hour12:false});
+      const body = document.createElement("div");
+      body.textContent = text;
+      div.appendChild(meta);
+      div.appendChild(body);
+    }
+    messagesEl.appendChild(div);
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+  }
+
+  // ===== MQTT 信令层 =====
+  function connectMqtt() {
+    if (mqttClient) {
+      try { mqttClient.end(true); } catch(e) {}
+      mqttClient = null;
+    }
+    if (helloInterval) { clearInterval(helloInterval); helloInterval = null; }
+    mqttReady = false;
+
+    setStatus("正在连接信令服务器…", "warn");
+    retryBtn.hidden = true;
+
+    try {
+      mqttClient = mqtt.connect(BROKER, {
+        clientId: "mc_" + myId + "_" + Date.now(),
+        clean: true,
+        reconnectPeriod: 5000,
+        connectTimeout: 8000,
+        keepalive: 30,
+      });
+    } catch (err) {
+      setStatus("信令初始化失败", "err");
+      addMessage("无法初始化 MQTT 客户端：" + err.message, "error");
+      retryBtn.hidden = false;
+      return;
+    }
+
+    mqttClient.on("connect", () => {
+      mqttReady = true;
+      setStatus("已接入聊天室", "ok");
+      retryBtn.hidden = true;
+      mqttClient.subscribe(TOPIC, (err) => {
+        if (err) {
+          addMessage("订阅失败：" + err.message, "error");
+        } else {
+          broadcastHello();
+          if (helloInterval) clearInterval(helloInterval);
+          helloInterval = setInterval(broadcastHello, 30000);
+        }
+      });
+    });
+
+    mqttClient.on("message", (topic, payload) => {
+      try {
+        const msg = JSON.parse(payload.toString());
+        handleSignal(msg);
+      } catch (e) { /* 忽略非 JSON */ }
+    });
+
+    mqttClient.on("error", (err) => {
+      setStatus("信令错误: " + (err.message || err), "err");
+      retryBtn.hidden = false;
+    });
+
+    mqttClient.on("close", () => {
+      mqttReady = false;
+      setStatus("信令断开，自动重连中…", "warn");
+    });
+
+    mqttClient.on("offline", () => {
+      mqttReady = false;
+      setStatus("信令离线", "warn");
+    });
+  }
+
+  function publish(msg) {
+    if (mqttClient && mqttReady && mqttClient.connected) {
+      mqttClient.publish(TOPIC, JSON.stringify(msg));
+    }
+  }
+
+  function broadcastHello() {
+    publish({ type: "hello", id: myId, nick: myNick, ts: Date.now() });
+  }
+
+  // ===== 信令处理 =====
+  function handleSignal(msg) {
+    if (!msg || msg.id === myId) return;
+
+    switch (msg.type) {
+      case "hello":
+        publish({ type: "presence", id: myId, nick: myNick, to: msg.id });
+        // 只有 ID 较小的一方发起连接
+        if (myId < msg.id && !peers.has(msg.id)) {
+          initiateConnection(msg.id, msg.nick);
+        }
+        break;
+
+      case "presence":
+        if (msg.to !== myId) return;
+        if (myId < msg.id && !peers.has(msg.id)) {
+          initiateConnection(msg.id, msg.nick);
+        }
+        break;
+
+      case "sdp":
+        if (msg.to === myId) handleSdp(msg);
+        break;
+
+      case "ice":
+        if (msg.to === myId) handleIce(msg);
+        break;
+
+      case "chat":
+        if (msg.id !== myId && !seenMessages.has(msg.msgId)) {
+          seenMessages.add(msg.msgId);
+          addMessage(msg.text, "them", msg.nick);
+        }
+        break;
+    }
+  }
+
+  // ===== WebRTC =====
+  const RTC_CONFIG = {
+    iceServers: [
+      { urls: "stun:stun.l.google.com:19302" },
+      { urls: "stun:stun1.l.google.com:19302" },
+    ],
+  };
+
+  // ✅ 只有发起方调用此函数，且创建数据通道
+  function initiateConnection(peerId, peerNick) {
+    if (peers.has(peerId)) return;
+    if (!(myId < peerId)) return; // 双重保险
+
+    const pc = new RTCPeerConnection(RTC_CONFIG);
+    const peer = { pc, dc: null, nick: peerNick || "对方", connected: false, isOfferer: true };
+    peers.set(peerId, peer);
+
+    pc.onicecandidate = (e) => {
+      if (e.candidate) {
+        publish({ type: "ice", from: myId, to: peerId, candidate: e.candidate.toJSON() });
+      }
+    };
+
+    pc.onconnectionstatechange = () => {
+      console.log("[发起方] connectionState:", pc.connectionState, "->", peerId);
+      if (pc.connectionState === "failed" || pc.connectionState === "disconnected") {
+        cleanupPeer(peerId);
+      }
+    };
+
+    // ✅ 只有发起方创建数据通道
+    const dc = pc.createDataChannel("chat");
+    setupDataChannel(peerId, peer, dc);
+
+    pc.createOffer()
+      .then((offer) => pc.setLocalDescription(offer))
+      .then(() => {
+        publish({ type: "sdp", from: myId, to: peerId, sdp: pc.localDescription.toJSON() });
+      })
+      .catch((err) => { console.error("offer 失败", err); cleanupPeer(peerId); });
+  }
+
+  function handleSdp(msg) {
+    const peerId = msg.from;
+    let peer = peers.get(peerId);
+
+    if (msg.sdp.type === "offer") {
+      // 如果已经存在 peer，说明是重复 offer，忽略
+      if (peer) return;
+
+      const pc = new RTCPeerConnection(RTC_CONFIG);
+      peer = { pc, dc: null, nick: "对方", connected: false, isOfferer: false };
+      peers.set(peerId, peer);
+
+      pc.onicecandidate = (e) => {
+        if (e.candidate) {
+          publish({ type: "ice", from: myId, to: peerId, candidate: e.candidate.toJSON() });
+        }
+      };
+
+      pc.onconnectionstatechange = () => {
+        console.log("[应答方] connectionState:", pc.connectionState, "->", peerId);
+        if (pc.connectionState === "failed" || pc.connectionState === "disconnected") {
+          cleanupPeer(peerId);
+        }
+      };
+
+      // ✅ 应答方只通过 ondatachannel 获取通道，绝不自己 createDataChannel
+      pc.ondatachannel = (e) => {
+        console.log("[应答方] ondatachannel 触发，label:", e.channel.label);
+        setupDataChannel(peerId, peer, e.channel);
+      };
+
+      pc.setRemoteDescription(new RTCSessionDescription(msg.sdp))
+        .then(() => pc.createAnswer())
+        .then((answer) => pc.setLocalDescription(answer))
+        .then(() => {
+          publish({ type: "sdp", from: myId, to: peerId, sdp: pc.localDescription.toJSON() });
+        })
+        .catch((err) => { console.error("answer 失败", err); cleanupPeer(peerId); });
+
+    } else if (msg.sdp.type === "answer") {
+      if (!peer) return;
+      peer.pc.setRemoteDescription(new RTCSessionDescription(msg.sdp))
+        .catch((err) => { console.error("设置 answer 失败", err); cleanupPeer(peerId); });
+    }
+  }
+
+  function handleIce(msg) {
+    const peer = peers.get(msg.from);
+    if (!peer) return;
+    peer.pc.addIceCandidate(new RTCIceCandidate(msg.candidate))
+      .catch(() => {});
+  }
+
+  function setupDataChannel(peerId, peer, dc) {
+    // ✅ 清理可能存在的旧监听器，防止绑定到错误通道
+    dc.onopen = null;
+    dc.onmessage = null;
+    dc.onclose = null;
+
+    peer.dc = dc;
+
+    dc.onopen = () => {
+      peer.connected = true;
+      updateOnline();
+      console.log("[通道就绪]", peerId, "isOfferer:", peer.isOfferer, "label:", dc.label);
+      addMessage("已与 " + peer.nick + " 建立点对点连接", "system");
+    };
+
+    dc.onmessage = (e) => {
+      // ✅ 关键诊断日志
+      console.log("[收到消息]", peerId, "isOfferer:", peer.isOfferer, "data:", e.data);
+      try {
+        const msg = JSON.parse(e.data);
+        if (msg.type === "chat" && !seenMessages.has(msg.msgId)) {
+          seenMessages.add(msg.msgId);
+          addMessage(msg.text, "them", msg.nick);
+          relayToOthers(msg, peerId);
+        }
+      } catch (err) { /* 忽略 */ }
+    };
+
+    dc.onclose = () => {
+      peer.connected = false;
+      updateOnline();
+      console.log("[通道关闭]", peerId);
+    };
+  }
+
+  function cleanupPeer(peerId) {
+    const peer = peers.get(peerId);
+    if (peer) {
+      try { peer.pc.close(); } catch (e) {}
+      peers.delete(peerId);
+      updateOnline();
+      console.log("[清理连接]", peerId);
+    }
+  }
+
+  function relayToOthers(msg, excludePeerId) {
+    const data = JSON.stringify(msg);
+    for (const [pid, p] of peers) {
+      if (pid !== excludePeerId && p.connected && p.dc && p.dc.readyState === "open") {
+        try { p.dc.send(data); } catch (e) {}
+      }
+    }
+  }
+
+  // ===== 发送消息 =====
+  function sendMessage() {
+    const text = msgInput.value.trim();
+    if (!text) return;
+
+    const openPeers = [...peers.values()].filter(p => p.connected && p.dc && p.dc.readyState === "open");
+    const canSendP2P = openPeers.length > 0;
+    const canSendMqtt = mqttClient && mqttReady && mqttClient.connected;
+
+    if (!canSendP2P && !canSendMqtt) {
+      addMessage("尚未连接：信令未就绪，且没有可用的点对点通道。请稍候或点击「重试连接」。", "error");
+      return;
+    }
+
+    const msgId = myId + "-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6);
+    const msg = { type: "chat", msgId, id: myId, nick: myNick, text, ts: Date.now() };
+    seenMessages.add(msgId);
+    addMessage(text, "me", myNick);
+    msgInput.value = "";
+
+    if (canSendP2P) {
+      for (const p of openPeers) {
+        try { p.dc.send(JSON.stringify(msg)); } catch (e) {}
+      }
+    } else {
+      publish(msg);
+    }
+  }
+
+  // ===== 事件绑定 =====
+  msgInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendMessage(); }
+  });
+  sendBtn.addEventListener("click", sendMessage);
+
+  nickInput.value = myNick;
+  nickInput.addEventListener("change", () => {
+    myNick = nickInput.value.trim().slice(0, 20) || ("访客" + myId.slice(-4));
+    safeSet("mc_nick", myNick);
+    broadcastHello();
+  });
+
+  retryBtn.addEventListener("click", () => {
+    addMessage("正在重试连接…", "system");
+    connectMqtt();
+  });
+
+  // ===== 启动 =====
+  setStatus("正在连接信令服务器…", "warn");
+  addMessage("聊天室初始化中。输入框已经可以使用，连接就绪后即可发送。", "system");
+  connectMqtt();
+
+})();
+</script>
+</body>
+</html>
