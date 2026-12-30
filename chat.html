@@ -2,29 +2,58 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>音乐社区 · P2P 聊天室</title>
 <style>
   :root {
     --bg:#0d1117; --panel:#161b22; --line:#2b3441;
-    --fg:#e6edf3; --dim:#8b98a5; --acc:#3b82f6; --ok:#3fb950; --err:#f85149; --warn:#d29922;
+    --fg:#e6edf3; --dim:#8b98a5; --acc:#3b82f6;
+    --ok:#3fb950; --err:#f85149; --warn:#d29922;
+    --me-bubble:#1f3a5f; --them-bubble:#161b22;
   }
   * { box-sizing:border-box; }
+  html, body { height:100%; }
   body {
     margin:0; background:var(--bg); color:var(--fg);
-    font-family:system-ui,-apple-system,sans-serif;
-    display:flex; flex-direction:column; height:100vh;
+    font-family:system-ui,-apple-system,"Segoe UI",sans-serif;
+    display:flex; flex-direction:column;
+    height:100vh; height:100dvh;
+    overscroll-behavior:none;
   }
   header {
-    display:flex; align-items:center; gap:12px; flex-wrap:wrap;
-    padding:10px 16px; background:var(--panel); border-bottom:1px solid var(--line);
+    display:flex; align-items:center; gap:8px; flex-wrap:nowrap;
+    padding:10px 16px; padding-top:max(10px, env(safe-area-inset-top));
+    background:var(--panel); border-bottom:1px solid var(--line);
+    position:relative;
   }
-  header h1 { font-size:15px; margin:0; font-weight:600; }
-  #status { font-size:12px; color:var(--dim); }
+  header h1 { font-size:15px; margin:0; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; flex:1; }
+  #status { font-size:12px; color:var(--dim); white-space:nowrap; }
   #status.ok { color:var(--ok); }
   #status.err { color:var(--err); }
   #status.warn { color:var(--warn); }
-  #online { font-size:12px; color:var(--dim); margin-left:auto; }
+  .icon-btn {
+    background:var(--panel); color:var(--fg); border:1px solid var(--line);
+    border-radius:6px; padding:4px 8px; font-size:12px; cursor:pointer;
+    white-space:nowrap; flex-shrink:0;
+  }
+  .icon-btn:hover { border-color:var(--acc); }
+
+  #onlinePanel {
+    position:absolute; top:100%; right:16px;
+    background:var(--panel); border:1px solid var(--line);
+    border-radius:8px; padding:8px; min-width:220px; max-width:300px;
+    max-height:320px; overflow-y:auto; z-index:20;
+    box-shadow:0 4px 16px rgba(0,0,0,.45);
+  }
+  #onlinePanel[hidden] { display:none; }
+  .panel-title { font-size:12px; color:var(--dim); padding:2px 6px 6px; border-bottom:1px solid var(--line); margin-bottom:4px; }
+  #onlineList { list-style:none; margin:0; padding:0; }
+  .user-item { display:flex; align-items:center; gap:8px; padding:5px 8px; font-size:13px; border-radius:4px; }
+  .user-item:hover { background:var(--line); }
+  .user-item .flag { font-size:16px; line-height:1; }
+  .user-item .nick { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .user-item .self-tag { background:var(--acc); color:#fff; font-size:10px; padding:1px 5px; border-radius:3px; }
+  .user-item .country-name { color:var(--dim); font-size:11px; }
 
   .nickbar {
     display:flex; gap:8px; align-items:center; flex-wrap:wrap;
@@ -33,60 +62,211 @@
   .nickbar label { font-size:13px; color:var(--dim); }
   .nickbar input {
     background:var(--panel); color:var(--fg); border:1px solid var(--line);
-    border-radius:6px; padding:5px 10px; font-size:13px; width:160px;
+    border-radius:6px; padding:5px 10px; font-size:13px; width:150px;
   }
   .nickbar button {
     background:var(--panel); color:var(--fg); border:1px solid var(--line);
     border-radius:6px; padding:5px 12px; font-size:12px; cursor:pointer;
   }
-  .nickbar button:hover { border-color:var(--acc); }
+  #myCountryDisplay { font-size:12px; color:var(--dim); }
 
   #messages {
     flex:1; overflow-y:auto; padding:16px;
     display:flex; flex-direction:column; gap:6px;
+    -webkit-overflow-scrolling:touch;
   }
   .msg { max-width:78%; padding:8px 12px; border-radius:12px; font-size:14px; line-height:1.45; word-break:break-word; }
-  .msg.me { align-self:flex-end; background:#1f3a5f; border-bottom-right-radius:4px; }
-  .msg.them { align-self:flex-start; background:var(--panel); border:1px solid var(--line); border-bottom-left-radius:4px; }
+  .msg.me { align-self:flex-end; background:var(--me-bubble); border-bottom-right-radius:4px; }
+  .msg.them { align-self:flex-start; background:var(--them-bubble); border:1px solid var(--line); border-bottom-left-radius:4px; }
   .msg .meta { font-size:11px; color:var(--dim); margin-bottom:2px; }
+  .msg .translation { font-size:12px; color:var(--dim); margin-top:4px; padding-top:4px; border-top:1px dashed var(--line); }
   .msg.system { align-self:center; background:transparent; color:var(--dim); font-size:12px; padding:2px 8px; }
   .msg.error { align-self:center; background:rgba(248,81,73,.12); color:var(--err); font-size:12px; padding:4px 10px; border-radius:8px; }
+  .msg .hist-tag { font-size:10px; color:var(--dim); margin-left:4px; }
+
+  .composer-wrap { position:relative; }
+  .emoji-panel {
+    display:none;
+    position:absolute; bottom:100%; left:0; right:0;
+    background:var(--panel); border:1px solid var(--line); border-bottom:0;
+    border-radius:8px 8px 0 0; padding:8px;
+    grid-template-columns:repeat(auto-fill, minmax(38px, 1fr));
+    gap:4px; max-height:190px; overflow-y:auto; z-index:10;
+  }
+  .emoji-panel.open { display:grid; }
+  .emoji-panel button {
+    background:transparent; border:0; font-size:20px; cursor:pointer;
+    padding:4px; border-radius:6px; line-height:1;
+  }
+  .emoji-panel button:hover { background:var(--line); }
 
   .composer {
     display:flex; gap:8px; padding:12px 16px;
+    padding-bottom:max(12px, env(safe-area-inset-bottom));
     background:var(--panel); border-top:1px solid var(--line);
+  }
+  .emoji-btn {
+    background:var(--bg); color:var(--fg); border:1px solid var(--line);
+    border-radius:6px; padding:0 12px; font-size:18px; cursor:pointer;
+    flex-shrink:0;
   }
   .composer input {
     flex:1; background:var(--bg); color:var(--fg); border:1px solid var(--line);
-    border-radius:6px; padding:10px 12px; font-size:14px; outline:none;
+    border-radius:6px; padding:10px 12px; font-size:16px; outline:none;
+    min-width:0;
   }
-  .composer input:focus { border-color:var(--acc); }
-  .composer button {
+  .composer #sendBtn {
     background:var(--acc); color:#fff; border:0; border-radius:6px;
     padding:10px 20px; font-size:14px; cursor:pointer; font-weight:500;
+    flex-shrink:0;
   }
-  .composer button:hover { filter:brightness(1.1); }
+
+  .modal {
+    position:fixed; inset:0; background:rgba(0,0,0,.55);
+    display:flex; align-items:center; justify-content:center;
+    z-index:100; padding:16px;
+  }
+  .modal[hidden] { display:none; }
+  .modal-card {
+    background:var(--panel); border:1px solid var(--line);
+    border-radius:10px; width:100%; max-width:440px;
+    max-height:90vh; overflow-y:auto;
+    box-shadow:0 8px 32px rgba(0,0,0,.55);
+  }
+  .modal-header {
+    display:flex; align-items:center; justify-content:space-between;
+    padding:12px 16px; border-bottom:1px solid var(--line);
+    font-weight:600; font-size:14px;
+  }
+  .modal-body { padding:12px 16px; display:flex; flex-direction:column; gap:12px; }
+  .setting-row { display:flex; align-items:center; justify-content:space-between; gap:12px; font-size:13px; }
+  .setting-row select,
+  .setting-row input[type="color"] {
+    background:var(--bg); color:var(--fg); border:1px solid var(--line);
+    border-radius:6px; padding:5px 8px; font-size:13px;
+  }
+  .setting-row input[type="color"] { padding:0; width:48px; height:28px; cursor:pointer; }
+  .setting-row input[type="checkbox"] { width:18px; height:18px; cursor:pointer; }
+  .theme-grid { display:grid; grid-template-columns:repeat(3, 1fr); gap:6px; }
+  .theme-swatch {
+    border:2px solid var(--line); border-radius:6px; padding:6px;
+    cursor:pointer; display:flex; align-items:center; gap:6px;
+    font-size:11px; background:var(--bg); color:var(--fg);
+  }
+  .theme-swatch.active { border-color:var(--acc); }
+  .theme-swatch .dot { width:12px; height:12px; border-radius:50%; flex-shrink:0; }
+  .btn-danger {
+    background:var(--err); color:#fff; border:0; border-radius:6px;
+    padding:6px 12px; font-size:12px; cursor:pointer;
+  }
+  #cacheInfoDisplay { font-size:12px; color:var(--dim); }
+
+  @media (max-width: 600px) {
+    header h1 { font-size:13px; }
+    #status { font-size:11px; }
+    .nickbar { padding:6px 12px; gap:6px; }
+    .nickbar input { width:120px; }
+    #messages { padding:10px; }
+    .msg { max-width:88%; }
+    .composer { padding:8px 10px; padding-bottom:max(8px, env(safe-area-inset-bottom)); gap:6px; }
+    .composer input { padding:8px 10px; }
+    .composer #sendBtn { padding:8px 14px; }
+    .emoji-btn { padding:0 8px; font-size:16px; }
+    .modal-card { max-width:100%; }
+  }
 </style>
 </head>
 <body>
 
 <header>
-  <h1>🎵 音乐社区 · P2P 聊天室</h1>
+  <h1 data-i18n="title">音乐社区 · P2P 聊天室</h1>
   <span id="status">正在接入…</span>
-  <span id="online">在线：1</span>
+  <button id="onlineBtn" class="icon-btn">在线：1</button>
+  <button id="settingsBtn" class="icon-btn" title="设置">⚙️</button>
+  <div id="onlinePanel" hidden>
+    <div class="panel-title" data-i18n="onlineUsers">在线用户</div>
+    <ul id="onlineList"></ul>
+  </div>
 </header>
 
 <div class="nickbar">
-  <label>昵称：</label>
-  <input id="nickInput" maxlength="20" placeholder="设置昵称" />
-  <button id="retryBtn" hidden>重试连接</button>
+  <label data-i18n="nick">昵称：</label>
+  <input id="nickInput" maxlength="20" data-i18n-ph="nickPlaceholder" placeholder="设置昵称" />
+  <span id="myCountryDisplay"></span>
+  <button id="retryBtn" data-i18n="retry" hidden>重试连接</button>
 </div>
 
 <div id="messages"></div>
 
-<div class="composer">
-  <input id="msgInput" placeholder="说点什么…（输入框始终可用，发送时会检查连接）" />
-  <button id="sendBtn">发送</button>
+<div class="composer-wrap">
+  <div id="emojiPanel" class="emoji-panel"></div>
+  <div class="composer">
+    <button id="emojiBtn" class="emoji-btn" type="button" title="表情">😊</button>
+    <input id="msgInput" data-i18n-ph="msgPlaceholder" placeholder="说点什么…" />
+    <button id="sendBtn" data-i18n="send">发送</button>
+  </div>
+</div>
+
+<div id="settingsModal" class="modal" hidden>
+  <div class="modal-card">
+    <div class="modal-header">
+      <span data-i18n="settings">设置</span>
+      <button id="closeSettings" class="icon-btn">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="setting-row">
+        <label data-i18n="language">界面语言</label>
+        <select id="langSelect">
+          <option value="zh-CN">中文</option>
+          <option value="en">English</option>
+          <option value="ja">日本語</option>
+          <option value="ko">한국어</option>
+          <option value="es">Español</option>
+        </select>
+      </div>
+      <div class="setting-row" style="flex-direction:column;align-items:stretch;gap:6px;">
+        <label data-i18n="theme">主题</label>
+        <div class="theme-grid" id="themeGrid"></div>
+      </div>
+      <div class="setting-row">
+        <label data-i18n="customAccent">自定义主色调</label>
+        <input type="color" id="accentPicker" />
+      </div>
+      <div class="setting-row">
+        <label data-i18n="customBg">自定义背景色</label>
+        <input type="color" id="bgPicker" />
+      </div>
+      <div class="setting-row">
+        <label data-i18n="autoTranslate">自动翻译消息</label>
+        <input type="checkbox" id="autoTranslateToggle" />
+      </div>
+      <div class="setting-row">
+        <label data-i18n="cacheDuration">缓存时长</label>
+        <select id="cacheDurationSelect">
+          <option value="6">6 小时</option>
+          <option value="24" selected>24 小时</option>
+          <option value="72">72 小时</option>
+          <option value="168">7 天</option>
+        </select>
+      </div>
+      <div class="setting-row">
+        <label data-i18n="cacheCount">缓存条数</label>
+        <select id="cacheCountSelect">
+          <option value="100">100 条</option>
+          <option value="200" selected>200 条</option>
+          <option value="500">500 条</option>
+        </select>
+      </div>
+      <div class="setting-row">
+        <label data-i18n="cacheInfo">当前缓存</label>
+        <span id="cacheInfoDisplay">0 条 / 0 KB</span>
+      </div>
+      <div class="setting-row">
+        <label data-i18n="clearCache">清除本机缓存</label>
+        <button id="clearCacheBtn" class="btn-danger" data-i18n="clear">清除</button>
+      </div>
+    </div>
+  </div>
 </div>
 
 <script src="https://unpkg.com/mqtt@4.3.7/dist/mqtt.min.js"></script>
@@ -94,46 +274,355 @@
 (function() {
   "use strict";
 
-  // ===== 配置 =====
   const BROKER = "wss://broker.emqx.io:8084/mqtt";
   const TOPIC  = "musiccommunity/chat/lobby/v1";
 
-  // ===== 本地状态 =====
-  const myId = "u" + Math.random().toString(36).slice(2, 8);
-  let myNick = safeGet("mc_nick") || ("访客" + myId.slice(-4));
+  const THEMES = {
+    dark:   { bg:"#0d1117", panel:"#161b22", line:"#2b3441", fg:"#e6edf3", dim:"#8b98a5", acc:"#3b82f6", ok:"#3fb950", err:"#f85149", warn:"#d29922", me:"#1f3a5f" },
+    light:  { bg:"#f6f8fa", panel:"#ffffff", line:"#d0d7de", fg:"#1f2328", dim:"#656d76", acc:"#0969da", ok:"#1a7f37", err:"#cf222e", warn:"#9a6700", me:"#cfe4ff" },
+    purple: { bg:"#12081e", panel:"#1c1030", line:"#34205a", fg:"#e9dcff", dim:"#9b8bb8", acc:"#a855f7", ok:"#3fb950", err:"#f85149", warn:"#d29922", me:"#3a1e6b" },
+    green:  { bg:"#071a12", panel:"#0f2a1e", line:"#1e4633", fg:"#d6f5e3", dim:"#7ca893", acc:"#22c55e", ok:"#3fb950", err:"#f85149", warn:"#d29922", me:"#155c3a" },
+    orange: { bg:"#1a0f04", panel:"#26180a", line:"#4a3218", fg:"#ffe9d1", dim:"#b89a78", acc:"#f97316", ok:"#3fb950", err:"#f85149", warn:"#d29922", me:"#7a3a12" },
+    ocean:  { bg:"#04121a", panel:"#0a1f2a", line:"#163a4a", fg:"#d1f0ff", dim:"#7fa8b8", acc:"#06b6d4", ok:"#3fb950", err:"#f85149", warn:"#d29922", me:"#0e4d63" },
+  };
+
+  const I18N = {
+    "zh-CN": {
+      title:"音乐社区 · P2P 聊天室", connecting:"正在连接信令服务器…", connected:"已接入聊天室",
+      disconnected:"信令断开，自动重连中…", offline:"信令离线", error:"信令错误",
+      initFail:"信令初始化失败", retry:"重试连接", retryHint:"正在重试连接…",
+      online:"在线", onlineUsers:"在线用户", you:"我", nick:"昵称",
+      nickPlaceholder:"设置昵称", msgPlaceholder:"说点什么…", send:"发送",
+      notConnected:"尚未连接：信令未就绪，且没有可用的点对点通道。请稍候或点击「重试连接」。",
+      initMsg:"聊天室初始化中。输入框已经可以使用，连接就绪后即可发送。",
+      p2pReady:"已与 {nick} 建立点对点连接", settings:"设置", theme:"主题",
+      language:"界面语言", autoTranslate:"自动翻译消息",
+      customAccent:"自定义主色调", customBg:"自定义背景色",
+      visitor:"访客", translating:"翻译中…", translateFailed:"翻译失败",
+      cacheDuration:"缓存时长", cacheCount:"缓存条数", cacheInfo:"当前缓存",
+      clearCache:"清除本机缓存", clear:"清除",
+      historyRestored:"已从本机恢复 {count} 条历史消息",
+      historyRequested:"正在向在线用户请求最近历史…",
+      historyFromOthers:"从其他用户回放 {count} 条历史",
+      historyEmpty:"未找到其他用户的历史回放（可能当时没人在线）",
+      historyTag:"历史"
+    },
+    "en": {
+      title:"Music Community · P2P Chat", connecting:"Connecting to signaling server…",
+      connected:"Connected to chat room", disconnected:"Signaling lost, reconnecting…",
+      offline:"Signaling offline", error:"Signaling error", initFail:"Signaling init failed",
+      retry:"Retry", retryHint:"Retrying connection…",
+      online:"Online", onlineUsers:"Online users", you:"You", nick:"Nickname",
+      nickPlaceholder:"Set nickname", msgPlaceholder:"Say something…", send:"Send",
+      notConnected:"Not connected: signaling not ready and no P2P channel available. Please wait or click Retry.",
+      initMsg:"Chat room initializing. Input is ready; you can send once connected.",
+      p2pReady:"P2P connection established with {nick}", settings:"Settings", theme:"Theme",
+      language:"Language", autoTranslate:"Auto-translate messages",
+      customAccent:"Custom accent color", customBg:"Custom background color",
+      visitor:"Guest", translating:"Translating…", translateFailed:"Translation failed",
+      cacheDuration:"Cache duration", cacheCount:"Cache count", cacheInfo:"Current cache",
+      clearCache:"Clear local cache", clear:"Clear",
+      historyRestored:"Restored {count} local messages",
+      historyRequested:"Requesting recent history from online users…",
+      historyFromOthers:"Received {count} messages from other users",
+      historyEmpty:"No history replay available (no one was online)",
+      historyTag:"History"
+    },
+    "ja": {
+      title:"音楽コミュニティ · P2P チャット", connecting:"シグナリングサーバーに接続中…",
+      connected:"チャットルームに接続しました", disconnected:"シグナリング切断、再接続中…",
+      offline:"シグナリングオフライン", error:"シグナリングエラー",
+      initFail:"シグナリング初期化失敗", retry:"再接続", retryHint:"再接続中…",
+      online:"オンライン", onlineUsers:"オンラインユーザー", you:"自分", nick:"ニックネーム",
+      nickPlaceholder:"ニックネームを設定", msgPlaceholder:"メッセージを入力…", send:"送信",
+      notConnected:"未接続：シグナリングが準備できておらず、P2Pチャネルもありません。しばらく待つか「再接続」をクリックしてください。",
+      initMsg:"チャットルームを初期化中。入力は可能で、接続完了後に送信できます。",
+      p2pReady:"{nick} とP2P接続を確立しました", settings:"設定", theme:"テーマ",
+      language:"言語", autoTranslate:"メッセージを自動翻訳",
+      customAccent:"アクセントカラー", customBg:"背景色",
+      visitor:"ゲスト", translating:"翻訳中…", translateFailed:"翻訳失敗",
+      cacheDuration:"キャッシュ期間", cacheCount:"キャッシュ件数", cacheInfo:"現在のキャッシュ",
+      clearCache:"ローカルキャッシュを消去", clear:"消去",
+      historyRestored:"ローカルから {count} 件の履歴を復元しました",
+      historyRequested:"オンラインユーザーに最近の履歴をリクエスト中…",
+      historyFromOthers:"他のユーザーから {count} 件の履歴を受信しました",
+      historyEmpty:"履歴の再生はありません（誰もオンラインではなかった可能性）",
+      historyTag:"履歴"
+    },
+    "ko": {
+      title:"음악 커뮤니티 · P2P 채팅", connecting:"시그널링 서버 연결 중…",
+      connected:"채팅방에 연결됨", disconnected:"시그널링 끊김, 재연결 중…",
+      offline:"시그널링 오프라인", error:"시그널링 오류", initFail:"시그널링 초기화 실패",
+      retry:"재시도", retryHint:"재연결 중…",
+      online:"온라인", onlineUsers:"온라인 사용자", you:"나", nick:"닉네임",
+      nickPlaceholder:"닉네임 설정", msgPlaceholder:"메시지 입력…", send:"보내기",
+      notConnected:"연결되지 않음: 시그널링이 준비되지 않았고 P2P 채널도 없습니다. 잠시 기다리거나 재시도를 클릭하세요.",
+      initMsg:"채팅방 초기화 중. 입력은 가능하며 연결 후 전송할 수 있습니다.",
+      p2pReady:"{nick} 님과 P2P 연결됨", settings:"설정", theme:"테마",
+      language:"언어", autoTranslate:"메시지 자동 번역",
+      customAccent:"강조 색상", customBg:"배경 색상",
+      visitor:"게스트", translating:"번역 중…", translateFailed:"번역 실패",
+      cacheDuration:"캐시 기간", cacheCount:"캐시 개수", cacheInfo:"현재 캐시",
+      clearCache:"로컬 캐시 삭제", clear:"삭제",
+      historyRestored:"로컬에서 {count}개 기록 복원됨",
+      historyRequested:"온라인 사용자에게 최근 기록 요청 중…",
+      historyFromOthers:"다른 사용자로부터 {count}개 기록 수신",
+      historyEmpty:"기록 재생 없음 (온라인 사용자가 없었을 수 있음)",
+      historyTag:"기록"
+    },
+    "es": {
+      title:"Comunidad Musical · Chat P2P", connecting:"Conectando al servidor de señalización…",
+      connected:"Conectado a la sala", disconnected:"Señalización perdida, reconectando…",
+      offline:"Señalización sin conexión", error:"Error de señalización",
+      initFail:"Fallo al iniciar señalización", retry:"Reintentar", retryHint:"Reconectando…",
+      online:"En línea", onlineUsers:"Usuarios en línea", you:"Yo", nick:"Apodo",
+      nickPlaceholder:"Establecer apodo", msgPlaceholder:"Escribe algo…", send:"Enviar",
+      notConnected:"Sin conexión: señalización no lista y sin canal P2P. Espera o pulsa Reintentar.",
+      initMsg:"Inicializando sala. Puedes escribir; enviarás cuando conecte.",
+      p2pReady:"Conexión P2P establecida con {nick}", settings:"Ajustes", theme:"Tema",
+      language:"Idioma", autoTranslate:"Traducir mensajes automáticamente",
+      customAccent:"Color de acento", customBg:"Color de fondo",
+      visitor:"Invitado", translating:"Traduciendo…", translateFailed:"Error de traducción",
+      cacheDuration:"Duración de caché", cacheCount:"Nº de mensajes en caché", cacheInfo:"Caché actual",
+      clearCache:"Borrar caché local", clear:"Borrar",
+      historyRestored:"Se restauraron {count} mensajes locales",
+      historyRequested:"Solicitando historial reciente a usuarios en línea…",
+      historyFromOthers:"Recibidos {count} mensajes de otros usuarios",
+      historyEmpty:"Sin historial disponible (nadie estaba en línea)",
+      historyTag:"Historial"
+    },
+  };
+
+  const safeGet = k => { try { return localStorage.getItem(k); } catch(e) { return null; } };
+  const safeSet = (k,v) => { try { localStorage.setItem(k,v); return true; } catch(e) { return false; } };
+  const $ = id => document.getElementById(id);
+  const escapeHtml = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+  // ===== 缓存配置 =====
+  const CACHE_KEY = "mc_msg_cache";
+  const REPLAY_COUNT = 30;               // 回放给新用户最多多少条
+  let cacheDurationMs = (parseInt(safeGet("mc_cache_duration") || "24", 10)) * 3600 * 1000;
+  let cacheMaxCount   = parseInt(safeGet("mc_cache_count") || "200", 10);
+  const CACHE_MAX_BYTES = 500 * 1024;
+
+  function detectUILang() {
+    try {
+      const langs = navigator.languages || [navigator.language || "en"];
+      for (const l of langs) {
+        const code = l.split("-")[0].toLowerCase();
+        if (["zh","en","ja","ko","es"].includes(code)) return code === "zh" ? "zh-CN" : code;
+      }
+    } catch(e) {}
+    return "en";
+  }
+
+  function detectCountry() {
+    try {
+      const langs = (navigator.languages && navigator.languages.length) ? navigator.languages : [navigator.language || "en-US"];
+      for (const lang of langs) {
+        const m = /^[a-z]{2,3}[-_]([A-Za-z]{2})$/.exec(lang);
+        if (m) return m[1].toUpperCase();
+      }
+    } catch(e) {}
+    return "";
+  }
+
+  function flagEmoji(code) {
+    if (!code || code.length !== 2) return "🌐";
+    return code.toUpperCase().replace(/./g, c => String.fromCodePoint(0x1F1E6 + c.charCodeAt(0) - 65));
+  }
+
+  const countryNameCache = new Map();
+  function countryName(code, lang) {
+    if (!code) return "";
+    const key = code + "|" + lang;
+    if (countryNameCache.has(key)) return countryNameCache.get(key);
+    let name = code;
+    try {
+      if (Intl.DisplayNames) name = new Intl.DisplayNames([lang], { type:"region" }).of(code) || code;
+    } catch(e) {}
+    countryNameCache.set(key, name);
+    return name;
+  }
+
+  function detectLang(text) {
+    if (/[\u4e00-\u9fff]/.test(text)) return "zh-CN";
+    if (/[\u3040-\u30ff]/.test(text)) return "ja";
+    if (/[\uac00-\ud7af]/.test(text)) return "ko";
+    if (/[\u0400-\u04ff]/.test(text)) return "ru";
+    return "en";
+  }
+
+  function formatTime(ts) {
+    const d = new Date(ts);
+    const now = new Date();
+    const isToday = d.toDateString() === now.toDateString();
+    if (isToday) return d.toLocaleTimeString([], {hour12: false});
+    return d.toLocaleDateString([], {month:"short", day:"numeric"}) + " " +
+           d.toLocaleTimeString([], {hour12:false});
+  }
+
+  // ===== 身份 =====
+  let myId = safeGet("mc_myid");
+  if (!myId) {
+    myId = "u" + Math.random().toString(36).slice(2, 8);
+    safeSet("mc_myid", myId);
+  }
+  const myCountry = detectCountry();
+  let currentLang = safeGet("mc_lang") || detectUILang();
+  let currentTheme = safeGet("mc_theme") || "dark";
+  let customAccent = safeGet("mc_accent") || "";
+  let customBg = safeGet("mc_bg") || "";
+  let autoTranslateOn = safeGet("mc_autotranslate") === "1";
+  let myNick = safeGet("mc_nick") || "";
 
   let mqttClient = null;
   let helloInterval = null;
   let mqttReady = false;
-  const peers = new Map();          // peerId -> { pc, dc, nick, connected, isOfferer }
+  const peers = new Map();
+  const onlineUsers = new Map();
   const seenMessages = new Set();
 
-  const $ = (id) => document.getElementById(id);
   const statusEl = $("status");
-  const onlineEl = $("online");
   const messagesEl = $("messages");
   const msgInput = $("msgInput");
   const sendBtn = $("sendBtn");
   const nickInput = $("nickInput");
   const retryBtn = $("retryBtn");
+  const onlineBtn = $("onlineBtn");
+  const onlinePanel = $("onlinePanel");
+  const onlineList = $("onlineList");
+  const emojiBtn = $("emojiBtn");
+  const emojiPanel = $("emojiPanel");
+  const myCountryDisplay = $("myCountryDisplay");
+  const settingsBtn = $("settingsBtn");
+  const settingsModal = $("settingsModal");
+  const closeSettings = $("closeSettings");
+  const langSelect = $("langSelect");
+  const themeGrid = $("themeGrid");
+  const accentPicker = $("accentPicker");
+  const bgPicker = $("bgPicker");
+  const autoTranslateToggle = $("autoTranslateToggle");
+  const cacheDurationSelect = $("cacheDurationSelect");
+  const cacheCountSelect = $("cacheCountSelect");
+  const cacheInfoDisplay = $("cacheInfoDisplay");
+  const clearCacheBtn = $("clearCacheBtn");
 
-  // ===== 安全 localStorage =====
-  function safeGet(k) { try { return localStorage.getItem(k); } catch(e) { return null; } }
-  function safeSet(k, v) { try { localStorage.setItem(k, v); } catch(e) {} }
+  function t(key, vars) {
+    const dict = I18N[currentLang] || I18N["en"];
+    let s = (dict && dict[key]) || (I18N["en"] && I18N["en"][key]) || key;
+    if (vars) for (const k in vars) s = s.replace("{"+k+"}", vars[k]);
+    return s;
+  }
 
-  // ===== UI 辅助 =====
+  // ===== 缓存读写 =====
+  function loadCache() {
+    try {
+      const raw = safeGet(CACHE_KEY);
+      if (!raw) return [];
+      const arr = JSON.parse(raw);
+      return Array.isArray(arr) ? arr : [];
+    } catch(e) { return []; }
+  }
+
+  function saveCache(messages) {
+    const now = Date.now();
+    let filtered = (messages || []).filter(m => m && m.msgId && (now - m.ts) < cacheDurationMs);
+    filtered.sort((a, b) => a.ts - b.ts);
+    if (filtered.length > cacheMaxCount) filtered = filtered.slice(-cacheMaxCount);
+
+    let json = JSON.stringify(filtered);
+    while (json.length > CACHE_MAX_BYTES && filtered.length > 1) {
+      filtered = filtered.slice(1);
+      json = JSON.stringify(filtered);
+    }
+    let ok = safeSet(CACHE_KEY, json);
+    if (!ok) {
+      filtered = filtered.slice(-Math.max(1, Math.floor(filtered.length/2)));
+      json = JSON.stringify(filtered);
+      safeSet(CACHE_KEY, json);
+    }
+    updateCacheInfo(filtered.length, json.length);
+    return filtered;
+  }
+
+  function addToCache(msg) {
+    const cache = loadCache();
+    if (cache.some(m => m.msgId === msg.msgId)) return;
+    cache.push(msg);
+    saveCache(cache);
+  }
+
+  function updateCacheInfo(count, bytes) {
+    if (!cacheInfoDisplay) return;
+    const kb = (bytes / 1024).toFixed(1);
+    cacheInfoDisplay.textContent = count + " 条 / " + kb + " KB";
+  }
+
+  function refreshCacheInfo() {
+    const cache = loadCache();
+    const bytes = new Blob ? new Blob([JSON.stringify(cache)]).size : JSON.stringify(cache).length;
+    updateCacheInfo(cache.length, bytes);
+  }
+
+  // ===== 界面 =====
+  function applyTheme() {
+    const theme = THEMES[currentTheme] || THEMES.dark;
+    const root = document.documentElement.style;
+    const bg = customBg || theme.bg;
+    const acc = customAccent || theme.acc;
+    root.setProperty("--bg", bg);
+    root.setProperty("--panel", theme.panel);
+    root.setProperty("--line", theme.line);
+    root.setProperty("--fg", theme.fg);
+    root.setProperty("--dim", theme.dim);
+    root.setProperty("--acc", acc);
+    root.setProperty("--ok", theme.ok);
+    root.setProperty("--err", theme.err);
+    root.setProperty("--warn", theme.warn);
+    root.setProperty("--me-bubble", theme.me);
+    root.setProperty("--them-bubble", theme.panel);
+  }
+
+  function renderThemeGrid() {
+    if (!themeGrid) return;
+    themeGrid.innerHTML = "";
+    for (const [key, theme] of Object.entries(THEMES)) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "theme-swatch" + (key === currentTheme ? " active" : "");
+      btn.innerHTML = '<span class="dot" style="background:' + theme.acc + '"></span><span>' + key + '</span>';
+      btn.addEventListener("click", () => {
+        currentTheme = key;
+        safeSet("mc_theme", currentTheme);
+        applyTheme();
+        renderThemeGrid();
+      });
+      themeGrid.appendChild(btn);
+    }
+  }
+
+  function updateMyCountryDisplay() {
+    myCountryDisplay.textContent = myCountry
+      ? (flagEmoji(myCountry) + " " + countryName(myCountry, currentLang)) : "";
+  }
+
+  function applyI18n() {
+    document.title = t("title");
+    document.querySelectorAll("[data-i18n]").forEach(el => { el.textContent = t(el.dataset.i18n); });
+    document.querySelectorAll("[data-i18n-ph]").forEach(el => { el.placeholder = t(el.dataset.i18nPh); });
+    updateMyCountryDisplay();
+    renderOnlineList();
+    renderThemeGrid();
+    refreshCacheInfo();
+  }
+
   function setStatus(text, cls) {
     statusEl.textContent = text;
     statusEl.className = cls || "";
   }
 
-  function updateOnline() {
-    let n = 0;
-    for (const p of peers.values()) if (p.connected) n++;
-    onlineEl.textContent = "在线：" + (n + 1);
-  }
-
-  function addMessage(text, side, label) {
+  function addMessage(text, side, label, ts, noTranslate, isHistory) {
     const div = document.createElement("div");
     div.className = "msg " + side;
     if (side === "system" || side === "error") {
@@ -141,80 +630,153 @@
     } else {
       const meta = document.createElement("div");
       meta.className = "meta";
-      meta.textContent = (label || (side === "me" ? myNick : "对方")) +
-        " · " + new Date().toLocaleTimeString([], {hour12:false});
+      const timeStr = formatTime(ts || Date.now());
+      meta.textContent = (label || (side === "me" ? (myNick || t("visitor")) : t("visitor"))) +
+        " · " + timeStr;
+      if (isHistory) {
+        const tag = document.createElement("span");
+        tag.className = "hist-tag";
+        tag.textContent = "[" + t("historyTag") + "]";
+        meta.appendChild(tag);
+      }
       const body = document.createElement("div");
       body.textContent = text;
       div.appendChild(meta);
       div.appendChild(body);
+      if (side === "them" && autoTranslateOn && !noTranslate) tryAutoTranslate(div, text);
     }
     messagesEl.appendChild(div);
     messagesEl.scrollTop = messagesEl.scrollHeight;
   }
 
-  // ===== MQTT 信令层 =====
-  function connectMqtt() {
-    if (mqttClient) {
-      try { mqttClient.end(true); } catch(e) {}
-      mqttClient = null;
+  function tryAutoTranslate(msgEl, text) {
+    const src = detectLang(text);
+    const dst = currentLang;
+    if (src === dst) return;
+    const box = document.createElement("div");
+    box.className = "translation";
+    box.textContent = "🌐 " + t("translating");
+    msgEl.appendChild(box);
+    const q = text.length > 480 ? text.slice(0, 480) : text;
+    fetch("https://api.mymemory.translated.net/get?q=" + encodeURIComponent(q) +
+          "&langpair=" + encodeURIComponent(src + "|" + dst))
+      .then(r => r.json())
+      .then(j => {
+        if (j.responseStatus !== 200) throw new Error(j.responseDetails || "fail");
+        const tr = j.responseData.translatedText;
+        if (/MYMEMORY WARNING/i.test(tr)) throw new Error("quota");
+        box.textContent = "🌐 " + tr;
+      })
+      .catch(() => {
+        box.textContent = "🌐 " + t("translateFailed");
+        setTimeout(() => box.remove(), 3000);
+      });
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+  }
+
+  function updateOnlineUser(id, nick, country) {
+    onlineUsers.set(id, { nick: nick || t("visitor"), country: country || "", lastSeen: Date.now() });
+    renderOnlineList();
+  }
+
+  function pruneOnlineUsers() {
+    const now = Date.now();
+    let changed = false;
+    for (const [id, u] of onlineUsers) {
+      if (id !== myId && now - u.lastSeen > 45000) { onlineUsers.delete(id); changed = true; }
     }
+    if (changed) renderOnlineList();
+  }
+
+  function renderOnlineList() {
+    const users = [...onlineUsers.entries()]
+      .map(([id, u]) => ({ id, ...u }))
+      .sort((a, b) => a.id === myId ? -1 : b.id === myId ? 1 : (a.nick || "").localeCompare(b.nick || ""));
+    onlineList.innerHTML = "";
+    for (const u of users) {
+      const li = document.createElement("li");
+      li.className = "user-item";
+      const cname = countryName(u.country, currentLang);
+      li.innerHTML =
+        '<span class="flag">' + flagEmoji(u.country) + '</span>' +
+        '<span class="nick">' + escapeHtml(u.nick) + '</span>' +
+        (u.id === myId ? '<span class="self-tag">' + escapeHtml(t("you")) + '</span>' : '') +
+        (cname ? '<span class="country-name">' + escapeHtml(cname) + '</span>' : '');
+      onlineList.appendChild(li);
+    }
+    onlineBtn.textContent = t("online") + "：" + users.length;
+  }
+
+  // ===== 从缓存恢复 + 历史回放 =====
+  function renderAllFromCache() {
+    const cache = loadCache();
+    const now = Date.now();
+    const valid = cache.filter(m => now - m.ts < cacheDurationMs);
+    messagesEl.innerHTML = "";
+    seenMessages.clear();
+    for (const m of valid) {
+      if (seenMessages.has(m.msgId)) continue;
+      seenMessages.add(m.msgId);
+      const side = m.id === myId ? "me" : "them";
+      const label = flagEmoji(m.country) + " " + (m.nick || t("visitor"));
+      addMessage(m.text, side, label, m.ts, true, true);
+    }
+    if (valid.length > 0) saveCache(valid);
+    refreshCacheInfo();
+  }
+
+  function requestHistory() {
+    publish({
+      type: "history-request",
+      id: myId,
+      since: Date.now() - cacheDurationMs,
+      ts: Date.now()
+    });
+  }
+
+  // ===== MQTT 信令 =====
+  function connectMqtt() {
+    if (mqttClient) { try { mqttClient.end(true); } catch(e) {} mqttClient = null; }
     if (helloInterval) { clearInterval(helloInterval); helloInterval = null; }
     mqttReady = false;
-
-    setStatus("正在连接信令服务器…", "warn");
+    setStatus(t("connecting"), "warn");
     retryBtn.hidden = true;
-
     try {
       mqttClient = mqtt.connect(BROKER, {
         clientId: "mc_" + myId + "_" + Date.now(),
-        clean: true,
-        reconnectPeriod: 5000,
-        connectTimeout: 8000,
-        keepalive: 30,
+        clean: true, reconnectPeriod: 5000, connectTimeout: 8000, keepalive: 30,
       });
     } catch (err) {
-      setStatus("信令初始化失败", "err");
-      addMessage("无法初始化 MQTT 客户端：" + err.message, "error");
+      setStatus(t("initFail"), "err");
       retryBtn.hidden = false;
       return;
     }
-
     mqttClient.on("connect", () => {
       mqttReady = true;
-      setStatus("已接入聊天室", "ok");
+      setStatus(t("connected"), "ok");
       retryBtn.hidden = true;
       mqttClient.subscribe(TOPIC, (err) => {
-        if (err) {
-          addMessage("订阅失败：" + err.message, "error");
-        } else {
+        if (!err) {
           broadcastHello();
           if (helloInterval) clearInterval(helloInterval);
-          helloInterval = setInterval(broadcastHello, 30000);
+          helloInterval = setInterval(broadcastHello, 15000);
+          // 广播历史请求
+          setTimeout(() => {
+            requestHistory();
+            addMessage(t("historyRequested"), "system");
+          }, 1200);
         }
       });
     });
-
     mqttClient.on("message", (topic, payload) => {
-      try {
-        const msg = JSON.parse(payload.toString());
-        handleSignal(msg);
-      } catch (e) { /* 忽略非 JSON */ }
+      try { handleSignal(JSON.parse(payload.toString())); } catch(e) {}
     });
-
     mqttClient.on("error", (err) => {
-      setStatus("信令错误: " + (err.message || err), "err");
+      setStatus(t("error") + ": " + (err.message || err), "err");
       retryBtn.hidden = false;
     });
-
-    mqttClient.on("close", () => {
-      mqttReady = false;
-      setStatus("信令断开，自动重连中…", "warn");
-    });
-
-    mqttClient.on("offline", () => {
-      mqttReady = false;
-      setStatus("信令离线", "warn");
-    });
+    mqttClient.on("close", () => { mqttReady = false; setStatus(t("disconnected"), "warn"); });
+    mqttClient.on("offline", () => { mqttReady = false; setStatus(t("offline"), "warn"); });
   }
 
   function publish(msg) {
@@ -224,246 +786,346 @@
   }
 
   function broadcastHello() {
-    publish({ type: "hello", id: myId, nick: myNick, ts: Date.now() });
+    publish({ type:"hello", id: myId, nick: myNick || t("visitor"), country: myCountry, ts: Date.now() });
   }
 
-  // ===== 信令处理 =====
   function handleSignal(msg) {
     if (!msg || msg.id === myId) return;
-
     switch (msg.type) {
       case "hello":
-        publish({ type: "presence", id: myId, nick: myNick, to: msg.id });
-        // 只有 ID 较小的一方发起连接
-        if (myId < msg.id && !peers.has(msg.id)) {
-          initiateConnection(msg.id, msg.nick);
-        }
+        updateOnlineUser(msg.id, msg.nick, msg.country);
+        publish({ type:"presence", id: myId, nick: myNick || t("visitor"), country: myCountry, to: msg.id });
+        if (myId < msg.id && !peers.has(msg.id)) initiateConnection(msg.id, msg.nick);
         break;
-
       case "presence":
-        if (msg.to !== myId) return;
-        if (myId < msg.id && !peers.has(msg.id)) {
-          initiateConnection(msg.id, msg.nick);
-        }
+        updateOnlineUser(msg.id, msg.nick, msg.country);
+        if (msg.to === myId && myId < msg.id && !peers.has(msg.id)) initiateConnection(msg.id, msg.nick);
         break;
-
-      case "sdp":
-        if (msg.to === myId) handleSdp(msg);
-        break;
-
-      case "ice":
-        if (msg.to === myId) handleIce(msg);
-        break;
-
+      case "sdp": if (msg.to === myId) handleSdp(msg); break;
+      case "ice": if (msg.to === myId) handleIce(msg); break;
       case "chat":
         if (msg.id !== myId && !seenMessages.has(msg.msgId)) {
           seenMessages.add(msg.msgId);
-          addMessage(msg.text, "them", msg.nick);
+          const label = flagEmoji(msg.country) + " " + (msg.nick || t("visitor"));
+          addMessage(msg.text, "them", label, msg.ts);
+          addToCache({
+            msgId: msg.msgId, id: msg.id, nick: msg.nick,
+            country: msg.country, text: msg.text, ts: msg.ts
+          });
         }
+        break;
+      case "history-request":
+        // 别人在请求历史，回复我缓存里符合条件、且不是我发的消息
+        replyHistory(msg);
+        break;
+      case "history-response":
+        if (msg.to !== myId) return;
+        mergeHistory(msg);
         break;
     }
   }
 
-  // ===== WebRTC =====
-  const RTC_CONFIG = {
-    iceServers: [
-      { urls: "stun:stun.l.google.com:19302" },
-      { urls: "stun:stun1.l.google.com:19302" },
-    ],
-  };
+  function replyHistory(req) {
+    const cache = loadCache();
+    const since = req.since || 0;
+    // 只回放"不是我自己"的消息（避免把请求方自己发的又发回去）
+    const replay = cache
+      .filter(m => m.ts > since && m.id !== myId && m.id !== req.id)
+      .sort((a, b) => a.ts - b.ts)
+      .slice(-REPLAY_COUNT);
+    if (replay.length > 0) {
+      publish({
+        type: "history-response",
+        id: myId,
+        to: req.id,
+        messages: replay
+      });
+    }
+  }
 
-  // ✅ 只有发起方调用此函数，且创建数据通道
+  function mergeHistory(msg) {
+    const incoming = (msg.messages || []).filter(m => m && m.msgId && m.text);
+    if (incoming.length === 0) return;
+    const cache = loadCache();
+    const existing = new Set(cache.map(m => m.msgId));
+    let added = 0;
+    for (const m of incoming) {
+      if (!existing.has(m.msgId)) {
+        cache.push(m);
+        existing.add(m.msgId);
+        added++;
+      }
+    }
+    if (added > 0) {
+      saveCache(cache);
+      renderAllFromCache();
+      addMessage(t("historyFromOthers", { count: added }), "system");
+    }
+  }
+
+  // ===== WebRTC =====
+  const RTC_CONFIG = { iceServers: [
+    { urls:"stun:stun.l.google.com:19302" },
+    { urls:"stun:stun1.l.google.com:19302" },
+  ]};
+
   function initiateConnection(peerId, peerNick) {
     if (peers.has(peerId)) return;
-    if (!(myId < peerId)) return; // 双重保险
-
+    if (!(myId < peerId)) return;
     const pc = new RTCPeerConnection(RTC_CONFIG);
-    const peer = { pc, dc: null, nick: peerNick || "对方", connected: false, isOfferer: true };
+    const peer = { pc, dc:null, nick: peerNick || t("visitor"), connected:false, isOfferer:true };
     peers.set(peerId, peer);
-
-    pc.onicecandidate = (e) => {
-      if (e.candidate) {
-        publish({ type: "ice", from: myId, to: peerId, candidate: e.candidate.toJSON() });
-      }
-    };
-
+    pc.onicecandidate = e => { if (e.candidate) publish({ type:"ice", from:myId, to:peerId, candidate:e.candidate.toJSON() }); };
     pc.onconnectionstatechange = () => {
-      console.log("[发起方] connectionState:", pc.connectionState, "->", peerId);
-      if (pc.connectionState === "failed" || pc.connectionState === "disconnected") {
-        cleanupPeer(peerId);
-      }
+      if (pc.connectionState === "failed" || pc.connectionState === "disconnected") cleanupPeer(peerId);
     };
-
-    // ✅ 只有发起方创建数据通道
     const dc = pc.createDataChannel("chat");
     setupDataChannel(peerId, peer, dc);
-
     pc.createOffer()
-      .then((offer) => pc.setLocalDescription(offer))
-      .then(() => {
-        publish({ type: "sdp", from: myId, to: peerId, sdp: pc.localDescription.toJSON() });
-      })
-      .catch((err) => { console.error("offer 失败", err); cleanupPeer(peerId); });
+      .then(o => pc.setLocalDescription(o))
+      .then(() => publish({ type:"sdp", from:myId, to:peerId, sdp:pc.localDescription.toJSON() }))
+      .catch(err => { console.error("offer", err); cleanupPeer(peerId); });
   }
 
   function handleSdp(msg) {
     const peerId = msg.from;
     let peer = peers.get(peerId);
-
     if (msg.sdp.type === "offer") {
-      // 如果已经存在 peer，说明是重复 offer，忽略
       if (peer) return;
-
       const pc = new RTCPeerConnection(RTC_CONFIG);
-      peer = { pc, dc: null, nick: "对方", connected: false, isOfferer: false };
+      peer = { pc, dc:null, nick: t("visitor"), connected:false, isOfferer:false };
       peers.set(peerId, peer);
-
-      pc.onicecandidate = (e) => {
-        if (e.candidate) {
-          publish({ type: "ice", from: myId, to: peerId, candidate: e.candidate.toJSON() });
-        }
-      };
-
+      pc.onicecandidate = e => { if (e.candidate) publish({ type:"ice", from:myId, to:peerId, candidate:e.candidate.toJSON() }); };
       pc.onconnectionstatechange = () => {
-        console.log("[应答方] connectionState:", pc.connectionState, "->", peerId);
-        if (pc.connectionState === "failed" || pc.connectionState === "disconnected") {
-          cleanupPeer(peerId);
-        }
+        if (pc.connectionState === "failed" || pc.connectionState === "disconnected") cleanupPeer(peerId);
       };
-
-      // ✅ 应答方只通过 ondatachannel 获取通道，绝不自己 createDataChannel
-      pc.ondatachannel = (e) => {
-        console.log("[应答方] ondatachannel 触发，label:", e.channel.label);
-        setupDataChannel(peerId, peer, e.channel);
-      };
-
+      pc.ondatachannel = e => setupDataChannel(peerId, peer, e.channel);
       pc.setRemoteDescription(new RTCSessionDescription(msg.sdp))
         .then(() => pc.createAnswer())
-        .then((answer) => pc.setLocalDescription(answer))
-        .then(() => {
-          publish({ type: "sdp", from: myId, to: peerId, sdp: pc.localDescription.toJSON() });
-        })
-        .catch((err) => { console.error("answer 失败", err); cleanupPeer(peerId); });
-
+        .then(a => pc.setLocalDescription(a))
+        .then(() => publish({ type:"sdp", from:myId, to:peerId, sdp:pc.localDescription.toJSON() }))
+        .catch(err => { console.error("answer", err); cleanupPeer(peerId); });
     } else if (msg.sdp.type === "answer") {
       if (!peer) return;
-      peer.pc.setRemoteDescription(new RTCSessionDescription(msg.sdp))
-        .catch((err) => { console.error("设置 answer 失败", err); cleanupPeer(peerId); });
+      peer.pc.setRemoteDescription(new RTCSessionDescription(msg.sdp)).catch(() => cleanupPeer(peerId));
     }
   }
 
   function handleIce(msg) {
     const peer = peers.get(msg.from);
     if (!peer) return;
-    peer.pc.addIceCandidate(new RTCIceCandidate(msg.candidate))
-      .catch(() => {});
+    peer.pc.addIceCandidate(new RTCIceCandidate(msg.candidate)).catch(() => {});
   }
 
   function setupDataChannel(peerId, peer, dc) {
-    // ✅ 清理可能存在的旧监听器，防止绑定到错误通道
-    dc.onopen = null;
-    dc.onmessage = null;
-    dc.onclose = null;
-
+    dc.onopen = dc.onmessage = dc.onclose = null;
     peer.dc = dc;
-
     dc.onopen = () => {
       peer.connected = true;
-      updateOnline();
-      console.log("[通道就绪]", peerId, "isOfferer:", peer.isOfferer, "label:", dc.label);
-      addMessage("已与 " + peer.nick + " 建立点对点连接", "system");
+      addMessage(t("p2pReady", { nick: peer.nick }), "system");
     };
-
-    dc.onmessage = (e) => {
-      // ✅ 关键诊断日志
-      console.log("[收到消息]", peerId, "isOfferer:", peer.isOfferer, "data:", e.data);
+    dc.onmessage = e => {
       try {
         const msg = JSON.parse(e.data);
         if (msg.type === "chat" && !seenMessages.has(msg.msgId)) {
           seenMessages.add(msg.msgId);
-          addMessage(msg.text, "them", msg.nick);
+          const label = flagEmoji(msg.country) + " " + (msg.nick || t("visitor"));
+          addMessage(msg.text, "them", label, msg.ts);
+          addToCache({
+            msgId: msg.msgId, id: msg.id, nick: msg.nick,
+            country: msg.country, text: msg.text, ts: msg.ts
+          });
           relayToOthers(msg, peerId);
         }
-      } catch (err) { /* 忽略 */ }
+      } catch(err) {}
     };
-
-    dc.onclose = () => {
-      peer.connected = false;
-      updateOnline();
-      console.log("[通道关闭]", peerId);
-    };
+    dc.onclose = () => { peer.connected = false; };
   }
 
   function cleanupPeer(peerId) {
-    const peer = peers.get(peerId);
-    if (peer) {
-      try { peer.pc.close(); } catch (e) {}
-      peers.delete(peerId);
-      updateOnline();
-      console.log("[清理连接]", peerId);
-    }
+    const p = peers.get(peerId);
+    if (p) { try { p.pc.close(); } catch(e) {} peers.delete(peerId); }
   }
 
-  function relayToOthers(msg, excludePeerId) {
+  function relayToOthers(msg, excludeId) {
     const data = JSON.stringify(msg);
     for (const [pid, p] of peers) {
-      if (pid !== excludePeerId && p.connected && p.dc && p.dc.readyState === "open") {
-        try { p.dc.send(data); } catch (e) {}
+      if (pid !== excludeId && p.connected && p.dc && p.dc.readyState === "open") {
+        try { p.dc.send(data); } catch(e) {}
       }
     }
   }
 
-  // ===== 发送消息 =====
   function sendMessage() {
     const text = msgInput.value.trim();
     if (!text) return;
-
     const openPeers = [...peers.values()].filter(p => p.connected && p.dc && p.dc.readyState === "open");
-    const canSendP2P = openPeers.length > 0;
-    const canSendMqtt = mqttClient && mqttReady && mqttClient.connected;
-
-    if (!canSendP2P && !canSendMqtt) {
-      addMessage("尚未连接：信令未就绪，且没有可用的点对点通道。请稍候或点击「重试连接」。", "error");
-      return;
-    }
-
-    const msgId = myId + "-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6);
-    const msg = { type: "chat", msgId, id: myId, nick: myNick, text, ts: Date.now() };
+    const canP2P = openPeers.length > 0;
+    const canMqtt = mqttClient && mqttReady && mqttClient.connected;
+    if (!canP2P && !canMqtt) { addMessage(t("notConnected"), "error"); return; }
+    const msgId = myId + "-" + Date.now() + "-" + Math.random().toString(36).slice(2,6);
+    const ts = Date.now();
+    const msg = { type:"chat", msgId, id:myId, nick: myNick || t("visitor"), country: myCountry, text, ts };
     seenMessages.add(msgId);
-    addMessage(text, "me", myNick);
+    addMessage(text, "me", flagEmoji(myCountry) + " " + (myNick || t("visitor")), ts);
+    addToCache({ msgId, id: myId, nick: myNick || t("visitor"), country: myCountry, text, ts });
     msgInput.value = "";
+    emojiPanel.classList.remove("open");
+    if (canP2P) { for (const p of openPeers) { try { p.dc.send(JSON.stringify(msg)); } catch(e) {} } }
+    else publish(msg);
+  }
 
-    if (canSendP2P) {
-      for (const p of openPeers) {
-        try { p.dc.send(JSON.stringify(msg)); } catch (e) {}
-      }
-    } else {
-      publish(msg);
+  // ===== Emoji =====
+  const EMOJIS = [
+    "😀","😂","🤣","😊","😍","🥰","😘","😎","🤔","😅","😭","😡","😴","🤗",
+    "👍","👎","👏","🙏","💪","🤝","👋","✌️","🤟",
+    "❤️","🧡","💛","💚","💙","💜","🖤","💔","💕",
+    "🔥","✨","⭐","💯","🎉","🎊","🎁","🏆",
+    "🎵","🎶","🎸","🎧","🎤","🎹","🥁","🎷",
+    "☀️","🌙","🌹","🌸","🍀","🌍","🌈","❄️",
+    "🍕","🍔","🍟","🍺","☕","🍎","🍰","🍜",
+    "🐶","🐱","🐼","🦊","🐻","🐨","🦁","🐯"
+  ];
+
+  function buildEmojiPanel() {
+    for (const e of EMOJIS) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.textContent = e;
+      btn.addEventListener("click", () => insertEmoji(e));
+      emojiPanel.appendChild(btn);
     }
   }
 
+  function insertEmoji(emoji) {
+    const start = msgInput.selectionStart ?? msgInput.value.length;
+    const end = msgInput.selectionEnd ?? msgInput.value.length;
+    const val = msgInput.value;
+    msgInput.value = val.slice(0, start) + emoji + val.slice(end);
+    const pos = start + emoji.length;
+    msgInput.selectionStart = msgInput.selectionEnd = pos;
+    msgInput.focus();
+  }
+
   // ===== 事件绑定 =====
-  msgInput.addEventListener("keydown", (e) => {
+  msgInput.addEventListener("keydown", e => {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendMessage(); }
   });
   sendBtn.addEventListener("click", sendMessage);
 
   nickInput.value = myNick;
   nickInput.addEventListener("change", () => {
-    myNick = nickInput.value.trim().slice(0, 20) || ("访客" + myId.slice(-4));
+    myNick = nickInput.value.trim().slice(0, 20);
     safeSet("mc_nick", myNick);
+    if (onlineUsers.has(myId)) onlineUsers.get(myId).nick = myNick || t("visitor");
+    renderOnlineList();
     broadcastHello();
   });
 
-  retryBtn.addEventListener("click", () => {
-    addMessage("正在重试连接…", "system");
-    connectMqtt();
+  retryBtn.addEventListener("click", () => { addMessage(t("retryHint"), "system"); connectMqtt(); });
+  onlineBtn.addEventListener("click", e => { e.stopPropagation(); onlinePanel.hidden = !onlinePanel.hidden; });
+  document.addEventListener("click", e => {
+    if (!onlinePanel.hidden && !onlinePanel.contains(e.target) && e.target !== onlineBtn) onlinePanel.hidden = true;
+    if (emojiPanel.classList.contains("open") && !emojiPanel.contains(e.target) && e.target !== emojiBtn) emojiPanel.classList.remove("open");
+  });
+  emojiBtn.addEventListener("click", e => { e.stopPropagation(); emojiPanel.classList.toggle("open"); });
+
+  settingsBtn.addEventListener("click", () => {
+    settingsModal.hidden = false;
+    langSelect.value = currentLang;
+    accentPicker.value = customAccent || (THEMES[currentTheme] || THEMES.dark).acc;
+    bgPicker.value = customBg || (THEMES[currentTheme] || THEMES.dark).bg;
+    autoTranslateToggle.checked = autoTranslateOn;
+    cacheDurationSelect.value = String(cacheDurationMs / 3600000);
+    cacheCountSelect.value = String(cacheMaxCount);
+    refreshCacheInfo();
+  });
+  closeSettings.addEventListener("click", () => { settingsModal.hidden = true; });
+  settingsModal.addEventListener("click", e => { if (e.target === settingsModal) settingsModal.hidden = true; });
+
+  langSelect.addEventListener("change", () => {
+    currentLang = langSelect.value;
+    safeSet("mc_lang", currentLang);
+    applyI18n();
+  });
+
+  accentPicker.addEventListener("input", () => {
+    customAccent = accentPicker.value;
+    safeSet("mc_accent", customAccent);
+    applyTheme();
+  });
+
+  bgPicker.addEventListener("input", () => {
+    customBg = bgPicker.value;
+    safeSet("mc_bg", customBg);
+    applyTheme();
+  });
+
+  autoTranslateToggle.addEventListener("change", () => {
+    autoTranslateOn = autoTranslateToggle.checked;
+    safeSet("mc_autotranslate", autoTranslateOn ? "1" : "0");
+  });
+
+  cacheDurationSelect.addEventListener("change", () => {
+    const hours = parseInt(cacheDurationSelect.value, 10) || 24;
+    cacheDurationMs = hours * 3600 * 1000;
+    safeSet("mc_cache_duration", String(hours));
+    saveCache(loadCache()); // 触发一次清理
+    addMessage("缓存时长已设为 " + hours + " 小时", "system");
+  });
+
+  cacheCountSelect.addEventListener("change", () => {
+    cacheMaxCount = parseInt(cacheCountSelect.value, 10) || 200;
+    safeSet("mc_cache_count", String(cacheMaxCount));
+    saveCache(loadCache());
+    addMessage("缓存条数已设为 " + cacheMaxCount + " 条", "system");
+  });
+
+  clearCacheBtn.addEventListener("click", () => {
+    try { localStorage.removeItem(CACHE_KEY); } catch(e) {}
+    messagesEl.innerHTML = "";
+    seenMessages.clear();
+    refreshCacheInfo();
+    addMessage("已清除本机缓存", "system");
   });
 
   // ===== 启动 =====
-  setStatus("正在连接信令服务器…", "warn");
-  addMessage("聊天室初始化中。输入框已经可以使用，连接就绪后即可发送。", "system");
+  applyTheme();
+  applyI18n();
+  buildEmojiPanel();
+
+  // 恢复本机缓存
+  (function restoreLocal() {
+    const cache = loadCache();
+    const now = Date.now();
+    const valid = cache.filter(m => now - m.ts < cacheDurationMs);
+    if (valid.length > 0) {
+      renderAllFromCache();
+      addMessage(t("historyRestored", { count: valid.length }), "system");
+    }
+  })();
+
+  onlineUsers.set(myId, { nick: myNick || t("visitor"), country: myCountry, lastSeen: Date.now() });
+  renderOnlineList();
+  setStatus(t("connecting"), "warn");
+  addMessage(t("initMsg"), "system");
   connectMqtt();
+
+  setInterval(pruneOnlineUsers, 15000);
+  // 定期清理过期缓存
+  setInterval(() => {
+    const cache = loadCache();
+    const now = Date.now();
+    const valid = cache.filter(m => now - m.ts < cacheDurationMs);
+    if (valid.length !== cache.length) {
+      saveCache(valid);
+      if (messagesEl.children.length > 0 && valid.length === 0) {
+        // 全部过期，清空界面
+        messagesEl.innerHTML = "";
+        seenMessages.clear();
+      }
+    }
+  }, 60000);
 
 })();
 </script>
